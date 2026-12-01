@@ -180,7 +180,7 @@
         </setting>
         <setting id="glyphSpacing" type="integer" label="30114">
           <level>0</level>
-          <default>65</default>
+          <default>100</default>
           <constraints>
             <minimum>30</minimum>
             <maximum>100</maximum>

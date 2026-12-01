@@ -156,8 +156,8 @@ settings.xml, the code's settings table and strings.po in step).
   are visible regardless of trail length. To see longer trails, raise `fadeRate`
   toward 95+. Default `fadeRate=88` shows ~10 cells.
 
-- **Glyph spacing.** Lower values pack columns closer together. Default 65;
-  the remote's fixed 85 looks sparse on 1920×1080. Settings are read at each
+- **Glyph spacing.** Lower values pack columns closer together. Default 100 (a
+  small gap between characters at 1920×1080; the remote's fixed spacing is 85). Settings are read at each
   screensaver Start. Up to 1.0.0 a start that loaded the cached glyph images
   ignored the spacing (a grid about half as fine); since 1.1.0 every start uses it.
 

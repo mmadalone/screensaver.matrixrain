@@ -85,7 +85,7 @@ const SettingTable::D SettingTable::kSettings[] = {
     S("charset", "katakana", &K::m_charset, A),
     I("fontSize", 28, 8, 64, &K::m_fontSize, A),
     I("fadeRate", 88, 50, 99, &K::m_fadeRate, A),
-    I("glyphSpacing", 65, 30, 100, &K::m_glyphSpacing, A),
+    I("glyphSpacing", 100, 30, 100, &K::m_glyphSpacing, A),
     // Effects -> Glitch
     B("glitch", false, &K::m_glitch),
     I("glitchRate", 20, 1, 100, &K::m_glitchRate),

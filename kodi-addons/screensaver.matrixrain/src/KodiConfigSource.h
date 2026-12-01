@@ -154,7 +154,7 @@ private:
     int         m_fontSize{28};
     std::string m_charset{"katakana"};
     int         m_fadeRate{88};
-    int         m_glyphSpacing{65};
+    int         m_glyphSpacing{100};
 
     // Motion + visual
     int         m_matrixSpeed{50};
