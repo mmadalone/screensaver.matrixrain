@@ -415,7 +415,8 @@ void RainSimulation::advanceSimulation(const AtlasView& atlas) {
     }
     removeTapStreams(true);
 
-    m_glitch.advanceTrails(ctx, atlas.glyphCount);
+    // the message guard: glitch trails leave message and subliminal letters alone (remote 0c5e354)
+    m_glitch.advanceTrails(ctx, atlas.glyphCount, &m_message);
 
     // Reconstruct brightness map vector view from AtlasView pointers.
     static thread_local std::vector<int> tlsBrightnessMap;
@@ -702,22 +703,13 @@ void RainSimulation::tapRipple(int col, int row, int colorVariants) {
 
 void RainSimulation::tapWipe(int col, int row, int colorVariants) {
     (void)row;
+    // A screen wipe away from the tapped side: from the edge on that side to the other edge, full height
+    // (remote 0c5e354 / 7c005e6)
     int dir = (col < m_gridCols / 2) ? 1 : -1;
     int tapCV = (m_depthVariantBase > 0) ? m_depthVariantBase
               : (colorVariants > 1) ? randomInt(colorVariants) : 0;
-    int height = std::min(m_gridRows, 40);
-    int startRow = std::max(0, (m_gridRows - height) / 2);
-    for (int r = startRow; r < startRow + height && m_glitch.trailCount() < 300; ++r) {
-        if (randomInt(4) == 0) continue;
-        GlitchTrail gt;
-        gt.col = col;
-        gt.row = r;
-        gt.dx = dir; gt.dy = 0;
-        gt.length = 3 + randomInt(5);
-        gt.framesLeft = gt.length + 6;
-        gt.colorVariant = tapCV;
-        m_glitch.appendTrail(gt);
-    }
+    SimContext ctx(m_charGrid, m_gridCols, m_gridRows, m_rng);
+    m_glitch.spawnWipe(dir, ctx, tapCV, colorVariants, m_tapWipeSpeed);
 }
 
 void RainSimulation::tapFlash(int col, int row, int radius) {

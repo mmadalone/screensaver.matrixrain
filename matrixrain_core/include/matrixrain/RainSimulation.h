@@ -220,11 +220,13 @@ class RainSimulation {
     int   glitchChaosSquareBurstSize()   const { return m_glitch.glitchChaosSquareBurstSize(); }
     bool  glitchChaosRipple()            const { return m_glitch.glitchChaosRipple(); }
     bool  glitchChaosWipe()              const { return m_glitch.glitchChaosWipe(); }
+    int   glitchChaosWipeSpeed()         const { return m_glitch.glitchChaosWipeSpeed(); }
     int   tapBurstCount()                const { return m_tapBurstCount; }
     int   tapBurstLength()               const { return m_tapBurstLength; }
     int   tapSpawnCount()                const { return m_tapSpawnCount; }
     int   tapSpawnLength()               const { return m_tapSpawnLength; }
     int   tapSquareBurstSize()           const { return m_tapSquareBurstSize; }
+    int   tapWipeSpeed()                 const { return m_tapWipeSpeed; }
     int   glitchChaosIntensity()      const { return m_glitch.glitchChaosIntensity(); }
     int   glitchChaosScatterRate()    const { return m_glitch.glitchChaosScatterRate(); }
     int   glitchChaosScatterLength()  const { return m_glitch.glitchChaosScatterLength(); }
@@ -276,11 +278,19 @@ class RainSimulation {
     bool setGlitchChaosSquareBurstSize(int v)     { return m_glitch.setGlitchChaosSquareBurstSize(v); }
     bool setGlitchChaosRipple(bool v)             { return m_glitch.setGlitchChaosRipple(v); }
     bool setGlitchChaosWipe(bool v)               { return m_glitch.setGlitchChaosWipe(v); }
+    bool setGlitchChaosWipeSpeed(int v)           { return m_glitch.setGlitchChaosWipeSpeed(v); }
     bool setTapBurstCount(int v);
     bool setTapBurstLength(int v);
     bool setTapSpawnCount(int v);
     bool setTapSpawnLength(int v);
     bool setTapSquareBurstSize(int v);
+    // The tap's (on Kodi: a Random burst's) "Wipe speed", 50-600 % (remote 7c005e6)
+    bool setTapWipeSpeed(int v) {
+        v = std::clamp(v, GlitchEngine::WIPE_SPEED_MIN, GlitchEngine::WIPE_SPEED_MAX);
+        if (m_tapWipeSpeed == v) { return false; }
+        m_tapWipeSpeed = v;
+        return true;
+    }
     bool setGlitchChaosIntensity(int v)   { return m_glitch.setGlitchChaosIntensity(v); }
     bool setGlitchChaosScatterRate(int v)   { return m_glitch.setGlitchChaosScatterRate(v); }
     bool setGlitchChaosScatterLength(int v) { return m_glitch.setGlitchChaosScatterLength(v); }
@@ -369,11 +379,8 @@ class RainSimulation {
     int   m_tapSpawnCount{6};
     int   m_tapSpawnLength{10};
     int   m_tapSquareBurstSize{5};
+    int   m_tapWipeSpeed{GlitchEngine::WIPE_SPEED_DEFAULT};
     std::string m_direction{"down"};
-
-#ifdef MATRIX_RAIN_TESTING
-    friend class MatrixRainCoreTest;
-#endif
 };
 
 }  // namespace matrixrain

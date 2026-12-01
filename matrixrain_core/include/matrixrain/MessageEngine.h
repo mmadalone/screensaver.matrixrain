@@ -170,9 +170,7 @@ class MessageEngine {
     bool             m_subliminalOverlay{true};
     bool             m_subliminalFlash{false};
 
-#ifdef MATRIX_RAIN_TESTING
-    friend class MatrixRainCoreTest;
-#endif
+    friend struct TestAccess;  // test-only access (test/TestAccess.h); no effect on layout
 };
 
 }  // namespace matrixrain

@@ -4,12 +4,15 @@
 
 #pragma once
 
+#include <algorithm>
 #include <random>
 #include <vector>
 
 #include "SimContext.h"
 
 namespace matrixrain {
+
+class MessageEngine;
 
 // Forward declarations — StreamState and ChaosType live in RainSimulation.h.
 struct StreamState;
@@ -35,6 +38,9 @@ struct GlitchTrail {
     int length{0};
     int framesLeft{0};
     int colorVariant{0};
+    // Remote 7c005e6: a wipe streak's own speed.
+    int pace{0};       // 0 = the shared Trail-speed clock; > 0 = a wipe's own speed in % (100 = 1 cell / 2 ticks)
+    int paceAcc{0};    // progress towards the next cell, 0 .. GlitchEngine::WIPE_PACE_PER_CELL - 1
 };
 
 // Glitch and chaos effect engine for Matrix rain.
@@ -44,13 +50,33 @@ struct GlitchTrail {
 // overrides.
 class GlitchEngine {
  public:
+    // Screen wipe speed, in percent of the default pace (one cell every 2 ticks). A streak gains its pace each
+    // tick and moves one cell per WIPE_PACE_PER_CELL gained, so 600 % = 3 cells per tick: never more than the
+    // shortest streak (3 cells), so a fast streak leaves no gap between two frames (static_assert in the .cpp).
+    // Remote 7c005e6.
+    static constexpr int WIPE_SPEED_MIN     = 50;
+    static constexpr int WIPE_SPEED_MAX     = 600;
+    static constexpr int WIPE_SPEED_DEFAULT = 100;
+    static constexpr int WIPE_PACE_PER_CELL = 200;
+
     GlitchEngine() = default;
 
     // Advance chaos event timers and apply active chaos effects to streams.
     void advanceChaos(std::vector<StreamState>& streams, SimContext& ctx,
                       int glyphCount, int colorVariants);
     // Advance direction-glitch overlay trails (move heads, decrement lifetimes, cull expired).
-    void advanceTrails(SimContext& ctx, int glyphCount);
+    // A trail with pace 0 moves one cell when the shared Trail-speed clock fires; a wipe streak (pace > 0) moves at
+    // its own pace, one cell at a time. A head scrambles the glyph of the cell it enters, except a message or
+    // subliminal cell of `msg` (the guard stream heads use), so a trail cannot garble a message. `msg` may be null
+    // (no guard). Remote 0c5e354 / 7c005e6.
+    void advanceTrails(SimContext& ctx, int glyphCount, const MessageEngine* msg = nullptr);
+    // Spawn a screen wipe: one streak per row (about a quarter skipped at random) that starts on the edge cell and
+    // sweeps across the whole grid (a streak that would jump over the edge cell on its first move, short and fast,
+    // starts just behind it). `dir` +1 = left edge to right edge, -1 = right to left. `colorVariant` >= 0 colours
+    // every streak alike; -1 picks a random colour per streak among `colorVariants`. When the trail list has no
+    // room for every streak, an evenly spaced subset of the rows is kept. `speedPct` is the wipe speed in %
+    // (clamped to WIPE_SPEED_MIN..WIPE_SPEED_MAX), stored per streak at spawn. Remote 0c5e354 / 7c005e6 / 84bde8b.
+    void spawnWipe(int dir, SimContext& ctx, int colorVariant, int colorVariants, int speedPct);
     // Advance square pulse overlays (grow size, cull expired). Writes brightness to messageBright
     // and glyphs to charGrid so perimeter cells render even without stream trails.
     void advancePulses(SimContext& ctx, std::vector<int>& messageBright, int glyphCount);
@@ -95,6 +121,7 @@ class GlitchEngine {
     int  glitchChaosSquareBurstSize() const { return m_glitchChaosSquareBurstSize; }
     bool glitchChaosRipple()           const { return m_glitchChaosRipple; }
     bool glitchChaosWipe()             const { return m_glitchChaosWipe; }
+    int  glitchChaosWipeSpeed()        const { return m_glitchChaosWipeSpeed; }
     int  glitchChaosIntensity()    const { return m_glitchChaosIntensity; }
     int  glitchChaosScatterRate()  const { return m_glitchChaosScatterRate; }
     int  glitchChaosScatterLength() const { return m_glitchChaosScatterLength; }
@@ -121,6 +148,12 @@ class GlitchEngine {
     bool setGlitchChaosSquareBurst(bool v) { if (m_glitchChaosSquareBurst == v) { return false; } m_glitchChaosSquareBurst = v; return true; }
     bool setGlitchChaosRipple(bool v)      { if (m_glitchChaosRipple == v) { return false; } m_glitchChaosRipple = v; return true; }
     bool setGlitchChaosWipe(bool v)        { if (m_glitchChaosWipe == v) { return false; } m_glitchChaosWipe = v; return true; }
+    bool setGlitchChaosWipeSpeed(int v) {
+        v = std::clamp(v, WIPE_SPEED_MIN, WIPE_SPEED_MAX);
+        if (m_glitchChaosWipeSpeed == v) { return false; }
+        m_glitchChaosWipeSpeed = v;
+        return true;
+    }
     bool setGlitchChaosSquareBurstSize(int v);
     bool setGlitchChaosIntensity(int v);
     bool setGlitchChaosScatterRate(int v);
@@ -174,13 +207,12 @@ class GlitchEngine {
     int  m_glitchChaosSquareBurstSize{5};
     bool m_glitchChaosRipple{true};
     bool m_glitchChaosWipe{false};
+    int  m_glitchChaosWipeSpeed{WIPE_SPEED_DEFAULT};
     int  m_glitchChaosIntensity{50};
     int  m_glitchChaosScatterRate{50};
     int  m_glitchChaosScatterLength{8};
 
-#ifdef MATRIX_RAIN_TESTING
-    friend class MatrixRainCoreTest;
-#endif
+    friend struct TestAccess;  // test-only access (test/TestAccess.h); no effect on layout
 };
 
 }  // namespace matrixrain

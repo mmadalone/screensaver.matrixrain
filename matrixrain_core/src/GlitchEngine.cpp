@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 
+#include "matrixrain/MessageEngine.h"   // message / subliminal cells a trail must not scramble
 #include "matrixrain/RainSimulation.h"  // StreamState, ChaosType
 
 namespace matrixrain {
@@ -34,6 +35,17 @@ constexpr int CHAOS_SCATTER_FRAMES  = 8;     // scatter trail extra lifetime
 constexpr int CHAOS_INTERVAL_MAX    = 2400;  // max ticks between events (freq=1, ~120s)
 constexpr int CHAOS_INTERVAL_MIN    = 50;    // min ticks between events (freq=100, ~2.5s)
 constexpr int CHAOS_COMBINE_CHANCE  = 15;    // % chance of combined event (two types)
+// Screen wipe (tap effect and chaos event), remote 0c5e354 / 7c005e6
+constexpr int WIPE_TRAIL_CAP        = 300;   // shared trail-list cap the tap effects respect
+constexpr int WIPE_SKIP_ONE_IN      = 4;     // about a quarter of the rows get no streak (organic look)
+constexpr int WIPE_LENGTH_MIN       = 3;     // streak length 3-7
+constexpr int WIPE_LENGTH_RANGE     = 5;
+// A streak is drawn as its head plus length - 1 cells behind it, so moving more cells per tick than the shortest
+// streak is long would leave unlit cells between two frames
+static_assert(GlitchEngine::WIPE_SPEED_MAX <= WIPE_LENGTH_MIN * GlitchEngine::WIPE_PACE_PER_CELL,
+              "a wipe streak must not move more cells per tick than its shortest length");
+static_assert(GlitchEngine::WIPE_SPEED_MIN > 0 && GlitchEngine::WIPE_SPEED_MIN <= GlitchEngine::WIPE_SPEED_DEFAULT &&
+              GlitchEngine::WIPE_SPEED_DEFAULT <= GlitchEngine::WIPE_SPEED_MAX, "wipe speed bounds");
 
 struct DirVec { int dx; int dy; };
 constexpr DirVec s_allDirs[] = {{0,1},{0,-1},{1,0},{-1,0},{1,1},{-1,1},{1,-1},{-1,-1}};
@@ -149,8 +161,8 @@ void GlitchEngine::advanceChaos(std::vector<StreamState>& streams, SimContext& c
     }
 }
 
-void GlitchEngine::advanceTrails(SimContext& ctx, int glyphCount) {
-    // Speed-based tick skipping: speed 100 = every tick, 50 = every 2, 10 = every 10
+void GlitchEngine::advanceTrails(SimContext& ctx, int glyphCount, const MessageEngine* msg) {
+    // Shared clock (Trail speed): speed 100 = every tick, 50 = every 2, 10 = every 10
     int tickSkip = std::max(1, 100 / m_glitchDirSpeed);
     m_dirTrailTickCounter++;
     bool advancePositions = (m_dirTrailTickCounter >= tickSkip);
@@ -158,20 +170,91 @@ void GlitchEngine::advanceTrails(SimContext& ctx, int glyphCount) {
 
     std::uniform_int_distribution<int> charDist(0, std::max(0, glyphCount - 1));
 
+    // One cell forward: the head scrambles the glyph of the cell it enters, unless the cell shows a message
+    // (remote 0c5e354)
+    auto stepOnce = [&](GlitchTrail& gt) {
+        gt.col += gt.dx;
+        gt.row += gt.dy;
+        if (gt.col >= 0 && gt.col < ctx.gridCols && gt.row >= 0 && gt.row < ctx.gridRows) {
+            int gridIdx = gt.col * ctx.gridRows + gt.row;
+            if (gridIdx >= 0 && gridIdx < isize(ctx.charGrid)) {
+                // Drawn before the guard so the random sequence does not depend on where messages are
+                const int glyph = charDist(ctx.rng);
+                const bool messageCell = msg && (msg->messageBrightAt(gridIdx) != 0 ||
+                                                 msg->isSubliminalCell(gt.col, gt.row, ctx.gridRows));
+                if (!messageCell) ctx.charGrid[gridIdx] = glyph;
+            }
+        }
+    };
+
     for (int i = isize(m_glitchTrails) - 1; i >= 0; --i) {
         auto& gt = m_glitchTrails[i];
-        if (advancePositions) {
-            gt.col += gt.dx;
-            gt.row += gt.dy;
-            if (gt.col >= 0 && gt.col < ctx.gridCols && gt.row >= 0 && gt.row < ctx.gridRows) {
-                int gridIdx = gt.col * ctx.gridRows + gt.row;
-                if (gridIdx >= 0 && gridIdx < isize(ctx.charGrid))
-                    ctx.charGrid[gridIdx] = charDist(ctx.rng);
+        if (gt.pace <= 0) {
+            if (advancePositions) stepOnce(gt);
+        } else {
+            // A wipe streak at its own pace, one cell at a time: a jump would skip the scramble and the message
+            // guard of the cells in between (remote 7c005e6)
+            gt.paceAcc += gt.pace;
+            while (gt.paceAcc >= WIPE_PACE_PER_CELL) {
+                gt.paceAcc -= WIPE_PACE_PER_CELL;
+                stepOnce(gt);
             }
         }
         gt.framesLeft--;
         if (gt.framesLeft <= 0)
             swap_pop(m_glitchTrails, i);
+    }
+}
+
+void GlitchEngine::spawnWipe(int dir, SimContext& ctx, int colorVariant, int colorVariants, int speedPct) {
+    if (ctx.gridCols <= 0 || ctx.gridRows <= 0) return;
+    dir = (dir < 0) ? -1 : 1;
+
+    // The rows that get a streak: every row, about a quarter skipped at random
+    std::vector<int> rows;
+    rows.reserve(static_cast<std::size_t>(ctx.gridRows));
+    for (int r = 0; r < ctx.gridRows; ++r) {
+        if (static_cast<int>(ctx.rng() % WIPE_SKIP_ONE_IN) == 0) continue;
+        rows.push_back(r);
+    }
+    // All or nothing against the shared cap: with too little room, keep an evenly spaced subset so the wipe still
+    // covers the whole height instead of filling the top and dropping the bottom
+    const int room = WIPE_TRAIL_CAP - isize(m_glitchTrails);
+    if (room <= 0 || rows.empty()) return;
+    const int count = std::min(room, isize(rows));
+
+    // A streak gains its pace (the wipe speed, % of one cell per 2 ticks) every tick and moves one cell per
+    // WIPE_PACE_PER_CELL gained; it is drawn back from its head. Starting on the edge cell (or `behind` cells before
+    // it, below), it needs (cols + length - 1 + behind) moves until its tail has left the far edge:
+    // ceil((cols + length + behind) * 200 / pace) ticks give at least that many, plus one move of slack. The pace is
+    // stored per streak, so a setting changed mid-wipe cannot strand one. The first move lines up with the shared
+    // Trail-speed clock, so at 100 % and the default Trail speed a wipe moves on the same ticks as the other trails.
+    const int pace = std::clamp(speedPct, WIPE_SPEED_MIN, WIPE_SPEED_MAX);
+    const int tickSkip = std::max(1, 100 / m_glitchDirSpeed);
+    const int phase = std::min(m_dirTrailTickCounter, tickSkip - 1) * WIPE_PACE_PER_CELL / tickSkip;
+    auto ceilDiv = [](int a, int b) { return (a + b - 1) / b; };
+    // Cells the first advance moves: a streak shorter than that + 1 would jump over its edge cell (drawn from the
+    // head back), so such a streak starts that many cells behind the edge and enters the edge cell like any other.
+    // 0 up to 400 %, so the default keeps its exact path (remote 84bde8b).
+    const int firstMoves = (phase + pace) / WIPE_PACE_PER_CELL;
+    const int rowCount = isize(rows);
+    for (int i = 0; i < count; ++i) {
+        const int r = rows[static_cast<std::size_t>(static_cast<long long>(i) * rowCount / count)];
+        GlitchTrail gt;
+        gt.row = r;
+        gt.dx = dir;
+        gt.dy = 0;
+        gt.length = WIPE_LENGTH_MIN + static_cast<int>(ctx.rng() % WIPE_LENGTH_RANGE);
+        const int behind = std::max(0, firstMoves - (gt.length - 1));
+        gt.col = (dir > 0) ? -behind : ctx.gridCols - 1 + behind;
+        gt.framesLeft = ceilDiv((ctx.gridCols + gt.length + behind) * WIPE_PACE_PER_CELL, pace) +
+                        ceilDiv(WIPE_PACE_PER_CELL, pace);
+        gt.colorVariant = (colorVariant >= 0) ? colorVariant
+                        : (colorVariants > 1) ? static_cast<int>(ctx.rng() % static_cast<unsigned>(colorVariants))
+                                              : 0;
+        gt.pace = pace;
+        gt.paceAcc = phase;
+        m_glitchTrails.push_back(gt);
     }
 }
 
@@ -336,21 +419,11 @@ void GlitchEngine::triggerChaosEvent(std::vector<StreamState>& streams, SimConte
     }
 
     if (m_chaosActiveType & ChaosWipe) {
-        int col = static_cast<int>(ctx.rng() % static_cast<unsigned>(std::max(1, ctx.gridCols)));
+        // A screen wipe from a random side, edge to edge, with a random colour per streak, at the Chaos wipe speed
+        // (remote 0c5e354 / 7c005e6). Up to 1.0.0 it started at a random column, covered at most the middle 40 rows
+        // and each streak lived only its length + 6 ticks.
         int dir = (static_cast<int>(ctx.rng() % 2) == 0) ? 1 : -1;
-        int height = std::min(ctx.gridRows, 40);
-        int startRow = std::max(0, (ctx.gridRows - height) / 2);
-        for (int r = startRow; r < startRow + height && isize(m_glitchTrails) < 300; ++r) {
-            if (static_cast<int>(ctx.rng() % 4) == 0) continue;
-            GlitchTrail gt;
-            gt.col = col; gt.row = r;
-            gt.dx = dir; gt.dy = 0;
-            gt.length = 3 + static_cast<int>(ctx.rng() % 5);
-            gt.framesLeft = gt.length + 6;
-            gt.colorVariant = (colorVariants > 1)
-                ? static_cast<int>(ctx.rng() % static_cast<unsigned>(colorVariants)) : 0;
-            m_glitchTrails.push_back(gt);
-        }
+        spawnWipe(dir, ctx, -1, colorVariants, m_glitchChaosWipeSpeed);
     }
 
     (void)glyphCount;
