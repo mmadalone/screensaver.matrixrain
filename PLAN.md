@@ -1697,4 +1697,24 @@ Owner decisions: port **all** engine fixes including the timing ones; the tap ef
 
 End of Appendix H.
 
+---
+
+# Appendix I — 1.1.1: rainbow/neon black screen, Kodi repo (2026-12-01)
+
+- **Black screen with rainbow, rainbow+ or neon and Rain layers on** (owner report). LayerPipeline stacked the three
+  layer atlases into one texture; each layer fit the GPU's 4096 px limit, the stack did not (neon at font 28:
+  4092 x 10848), `glTexImage2D` failed silently. Present since 1.0.0. Fix (`cda64a3`, owner's choice): one texture per
+  layer and one draw call per layer range (`LayerPipeline::lastFrameRanges`), upload size and GL errors checked, Rain
+  layers fall back to single-layer rain instead of a black screen. Tests: draw ranges, per-layer UVs, every multi-hue
+  layer image within 4096 at fonts 16-64.
+- **Defaults and packaging**: Glyph spacing default 100 % (owner's choice); screenshots captured from the TV; platform
+  `linux-aarch64`; licence GPL-3.0-or-later with `LICENSE.txt`; `scripts/package-addon.sh` builds, tests, stages and zips;
+  `deploy-kodi.sh` installs the stage. `BrailleFont.ttf` removed (unused, unknown licence).
+- **Published**: source at https://github.com/mmadalone/screensaver.matrixrain (public, tags v1.0.0-v1.1.1), release
+  v1.1.1 with the zip (sha256 `a14f0ad0...79b6f`). The PseudoTV fork's `release.py` gained `PREBUILT_ADDONS`
+  (`3b17d4c2`); the gh-pages repo lists Matrix Rain 1.1.1 next to the five other add-ons (unchanged).
+- **Next versions**: see README "Package, deploy, release" and the PseudoTV FORK_NOTES "Prebuilt add-ons".
+
+End of Appendix I.
+
 End of plan.
