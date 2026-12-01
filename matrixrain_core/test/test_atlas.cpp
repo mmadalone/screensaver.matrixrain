@@ -257,3 +257,27 @@ TEST_CASE(pruneCacheDir) {
     CHECK(fs::exists(fs::path(dir) / (keys[1] + ".atlas")));
     CHECK(!fs::exists(fs::path(dir) / (keys[2] + ".atlas")));
 }
+
+// The bundled font draws every character of every set: the 46 katakana (1.0.0's subset lacked ヲ and ン, drawn
+// blank), the digits, A-Z and the message letters. Each glyph's cell has ink, except the message space.
+TEST_CASE(bundledFontHasEveryGlyph) {
+    for (const char* charset : {"katakana", "ascii", "binary", "digits"}) {
+        GlyphAtlas a;
+        CHECK(loadFonts(a));
+        a.build(matrixrain::Color{0, 0xFF, 0}, "green", 24, charset, 0.88f);
+        const auto& img = a.image();
+        const int total = a.atlasW() / a.glyphW();
+        std::string blank;
+        for (int g = 0; g < total; ++g) {
+            if (g == a.blankGlyph()) continue;
+            int ink = 0;
+            for (int y = 0; y < a.glyphH(); ++y)
+                for (int x = g * a.glyphW(); x < (g + 1) * a.glyphW(); ++x)
+                    if (img.pixels[(static_cast<std::size_t>(y) * static_cast<std::size_t>(img.width) +
+                                    static_cast<std::size_t>(x)) * 4 + 3] > 0)
+                        ++ink;
+            if (ink == 0) blank += " " + std::to_string(g);
+        }
+        CHECK_MSG(blank.empty(), std::string(charset) + ": glyphs without ink:" + blank);
+    }
+}
