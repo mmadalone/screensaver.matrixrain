@@ -34,6 +34,7 @@ find_package(Freetype REQUIRED)
 
 add_library(matrixrain_core STATIC
     src/AtlasBuilder.cpp
+    src/BurstDirector.cpp
     src/Charsets.cpp
     src/GlitchEngine.cpp
     src/GlyphAtlas.cpp

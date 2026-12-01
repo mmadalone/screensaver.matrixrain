@@ -22,6 +22,7 @@ matrixrain_add_test(gravity test_gravity.cpp)
 matrixrain_add_test(wipe    test_wipe.cpp)
 matrixrain_add_test(atlas   test_atlas.cpp)
 matrixrain_add_test(occlusion test_occlusion.cpp)
+matrixrain_add_test(bursts  test_bursts.cpp)
 # The bundled font (the cache bug needs a real line height) and a scratch directory for cache files
 foreach(t test_atlas test_occlusion)
 target_compile_definitions(${t} PRIVATE
