@@ -13,7 +13,12 @@
   <extension point="xbmc.addon.metadata">
     <summary lang="en_GB">Matrix Rain Screensaver</summary>
     <description lang="en_GB">GPU-accelerated matrix-rain screensaver, ported from the Unfolded Circle Remote 3 custom UI's rain engine (v1.6.6) into a Qt-free C++17 engine behind Kodi's binary screensaver SDK. GLES 2.0, FreeType glyph atlas with an on-disk cache. Settings: colour (nine modes or a custom colour), characters (katakana, ASCII, binary, digits), speed, density, trail length and fade, glyph size and spacing, direction (8-way) and Auto-rotate, Color layers and three Rain layers that hide what is behind them, glitches and Chaos events (surge, scramble, freeze, square burst, ripple, screen wipe with its own speed, scatter), Random bursts of the remote's tap effects, and hidden and subliminal messages.</description>
-    <news>v1.1.0 (2026-12-01)
+    <news>v1.1.1 (2026-12-01)
+- Fixed: rainbow, rainbow+ and neon with Rain layers showed a black screen.
+- Glyph spacing defaults to 100 %.
+- Screenshots in the add-on information.
+- Offered for 64-bit ARM Linux only (Raspberry Pi 4/5 class); licence GPL-3.0-or-later.
+v1.1.0 (2026-12-01)
 - Rain reaches every column over time (no permanently empty columns, also on the far and near Rain layers).
 - Rain layers: nearer characters hide the ones behind them.
 - Screen wipe sweeps the whole screen edge to edge; new Wipe speed setting.
@@ -25,8 +30,8 @@
 - All 46 katakana drawn (two were blank); sliders stop where the engine does; no more errors in the log at start.
 v1.0.0 (2026-05-23)
 - First release.</news>
-    <platform>linux</platform>
-    <license>GPL-2.0-or-later</license>
+    <platform>linux-aarch64</platform>
+    <license>GPL-3.0-or-later</license>
     <source>https://github.com/mmadalone/screensaver.matrixrain</source>
     <assets>
       <icon>resources/icon.png</icon>

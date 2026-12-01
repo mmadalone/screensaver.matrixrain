@@ -95,7 +95,7 @@ cmake --build build
 ctest --test-dir build             # settings.xml / code / strings check
 ```
 
-Produces `build/screensaver.matrixrain.so.1.1.0` (~390 KB) and `build/addon.xml`.
+Produces `build/screensaver.matrixrain.so.<version>` (~390 KB) and `build/addon.xml`.
 
 Engine tests (CTest, no third-party test library):
 
@@ -108,20 +108,29 @@ matrixrain_core/build/test/bench_frame kodi-addons/screensaver.matrixrain/resour
 
 ---
 
-## Deploy
+## Package, deploy, release
 
-On the target Kodi machine (madteevee):
+On madteevee (64-bit ARM, where the add-on is built):
 
 ```bash
-./scripts/deploy-kodi.sh
-sudo systemctl restart kodi
+./scripts/package-addon.sh   # build + all tests, stage dist/stage/screensaver.matrixrain/,
+                             # zip dist/screensaver.matrixrain-<version>.zip, print its sha256
+./scripts/deploy-kodi.sh     # install the staged add-on into ~/.kodi/addons/ (no restart)
+sudo systemctl restart kodi  # only with the owner's OK: a new .so loads only after a restart
 ```
 
-The script rsyncs the addon to `~/.kodi/addons/screensaver.matrixrain/` (only the
-library `addon.xml` names). A full
-Kodi restart is required so its dynamic linker re-mmaps the new .so (Linux
-`dlclose`/`dlopen` of the same path during a running Kodi process can return the
-cached image rather than reading from disk).
+The staged folder is the one definition of the add-on (addon.xml, the library it names,
+`resources/`, `LICENSE.txt`); the deploy script and the zip both come from it.
+
+Release: tag `v<version>`, push to `github.com/mmadalone/screensaver.matrixrain`,
+`gh release create v<version> dist/screensaver.matrixrain-<version>.zip`, then pin that
+zip URL and sha256 in `PREBUILT_ADDONS` of the PseudoTV fork's `release.py` (see its
+FORK_NOTES.md). Kodi installs and updates it from `repository.mmadalone.pseudotv`
+(offered to `linux-aarch64` Kodi 21 only).
+
+`kodi-addon-checker --branch omega` reports two false errors for this add-on: its schema
+predates Kodi 21's `linux-aarch64` platform tag, and it expects `xbmc.python`, which only
+Python screensavers need.
 
 Activate from Kodi UI: `Settings → Player → Screensaver → Matrix Rain`. All
 settings live under that addon's *Settings* dialog.
@@ -215,7 +224,8 @@ ruled out).
 
 ## License
 
-GPL-2.0-or-later for the Kodi addon (matches Kodi); GPL-3.0-or-later for the
-engine core (matches the upstream UCR3 firmware it was carved out of). The bundled
+The add-on as shipped (`LICENSE.txt`) is GPL-3.0-or-later: the engine core is
+GPL-3.0-or-later (from the remote-ui firmware it was carved out of), and the Kodi glue,
+GPL-2.0-or-later, is combined with it. The bundled
 font is a subset of Noto Sans Mono CJK JP under the SIL Open Font License
 (`resources/fonts/NotoSansMonoCJKjp-LICENSE.txt`).
