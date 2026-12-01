@@ -1,0 +1,8 @@
+# Build output
+build/
+**/build/
+
+# Read-only reference copies of the remote's firmware (not part of this project)
+UC-Remote-UI/
+UC-Remote-UI-v1.6.6-wip/
+kodi_port_snapshot_2026-11-28/

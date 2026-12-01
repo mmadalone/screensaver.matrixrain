@@ -1,0 +1,2 @@
+we're building for kodi on rpi5.
+make sure the plan follows kodi/python best practices and consult official kodi/python docs and community forums online for true & tried solutions with reported success. IMPORTANT: NO HACKY SOLUTIONS! do not break logic, only improve upon it and flag code breaking changes in the plan. do thorough research and codebase check (to avoid dupes and propose arch improvements), ask me anything that's unclear before presenting plan.

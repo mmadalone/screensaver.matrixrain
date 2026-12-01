@@ -1,0 +1,450 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<settings version="1">
+  <section id="screensaver.matrixrain">
+
+    <!-- ============== GENERAL ============== -->
+    <category id="general" label="30000" help="30001">
+
+      <group id="palette" label="30010">
+        <setting id="colorMode" type="string" label="30011">
+          <level>0</level>
+          <default>green</default>
+          <constraints>
+            <options>
+              <option label="30020">green</option>
+              <option label="30021">blue</option>
+              <option label="30022">red</option>
+              <option label="30023">amber</option>
+              <option label="30024">white</option>
+              <option label="30025">purple</option>
+              <option label="30026">rainbow</option>
+              <option label="30027">rainbow_gradient</option>
+              <option label="30028">neon</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="color" type="string" label="30012">
+          <level>1</level>
+          <default>#FF00FF41</default>
+          <control type="edit" format="string"/>
+        </setting>
+      </group>
+
+      <group id="motion" label="30030">
+        <setting id="matrixSpeed" type="integer" label="30031">
+          <level>0</level>
+          <default>50</default>
+          <constraints>
+            <minimum>0</minimum>
+            <maximum>100</maximum>
+          </constraints>
+          <control type="slider" format="integer">
+            <popup>false</popup>
+          </control>
+        </setting>
+        <setting id="density" type="integer" label="30032">
+          <level>0</level>
+          <default>70</default>
+          <constraints>
+            <minimum>0</minimum>
+            <maximum>100</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="trailLength" type="integer" label="30033">
+          <level>0</level>
+          <default>25</default>
+          <constraints>
+            <minimum>5</minimum>
+            <maximum>120</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glow" type="boolean" label="30034">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glowFade" type="integer" label="30035">
+          <level>0</level>
+          <default>65</default>
+          <constraints>
+            <minimum>0</minimum>
+            <maximum>100</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="depthGlow" type="boolean" label="30036">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="depthGlowMin" type="integer" label="30037">
+          <level>1</level>
+          <default>20</default>
+          <constraints>
+            <minimum>0</minimum>
+            <maximum>100</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="direction" type="string" label="30038">
+          <level>0</level>
+          <default>down</default>
+          <constraints>
+            <options>
+              <option label="30040">down</option>
+              <option label="30041">up</option>
+              <option label="30042">left</option>
+              <option label="30043">right</option>
+              <option label="30044">down-left</option>
+              <option label="30045">down-right</option>
+              <option label="30046">up-left</option>
+              <option label="30047">up-right</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="invertTrail" type="boolean" label="30039">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+
+      <group id="gravity" label="30050">
+        <setting id="gravityMode" type="boolean" label="30051">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="autoRotateSpeed" type="integer" label="30052">
+          <level>1</level>
+          <default>30</default>
+          <constraints>
+            <minimum>10</minimum>
+            <maximum>100</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="autoRotateBend" type="integer" label="30053">
+          <level>1</level>
+          <default>30</default>
+          <constraints>
+            <minimum>5</minimum>
+            <maximum>100</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+      </group>
+    </category>
+
+    <!-- ============== GLYPHS ============== -->
+    <category id="glyphs" label="30100" help="30101">
+      <group id="glyphs-main" label="30110">
+        <setting id="charset" type="string" label="30111">
+          <level>0</level>
+          <default>katakana</default>
+          <constraints>
+            <options>
+              <option label="30120">katakana</option>
+              <option label="30121">cjk</option>
+              <option label="30122">ascii</option>
+              <option label="30123">binary</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="fontSize" type="integer" label="30112">
+          <level>0</level>
+          <default>28</default>
+          <constraints>
+            <minimum>8</minimum>
+            <maximum>64</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="fadeRate" type="integer" label="30113">
+          <level>1</level>
+          <default>88</default>
+          <constraints>
+            <minimum>50</minimum>
+            <maximum>99</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glyphSpacing" type="integer" label="30114">
+          <level>0</level>
+          <default>65</default>
+          <constraints>
+            <minimum>30</minimum>
+            <maximum>100</maximum>
+          </constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+      </group>
+    </category>
+
+    <!-- ============== EFFECTS ============== -->
+    <category id="effects" label="30200" help="30201">
+
+      <group id="glitch-core" label="30210">
+        <setting id="glitch" type="boolean" label="30211">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchRate" type="integer" label="30212">
+          <level>0</level>
+          <default>20</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchFlash" type="boolean" label="30213">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchStutter" type="boolean" label="30214">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchReverse" type="boolean" label="30215">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchRandomColor" type="boolean" label="30216">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirection" type="boolean" label="30217">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirRate" type="integer" label="30218">
+          <level>2</level>
+          <default>20</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchDirMask" type="integer" label="30219">
+          <level>2</level>
+          <default>255</default>
+          <constraints><minimum>0</minimum><maximum>255</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchDirFade" type="integer" label="30220">
+          <level>2</level>
+          <default>50</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchDirSpeed" type="integer" label="30221">
+          <level>2</level>
+          <default>50</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchDirLength" type="integer" label="30222">
+          <level>2</level>
+          <default>10</default>
+          <constraints><minimum>1</minimum><maximum>50</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+      </group>
+
+      <group id="chaos" label="30230">
+        <setting id="glitchChaos" type="boolean" label="30231">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosFrequency" type="integer" label="30232">
+          <level>1</level>
+          <default>20</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchChaosIntensity" type="integer" label="30233">
+          <level>1</level>
+          <default>50</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchChaosSurge" type="boolean" label="30234">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosScramble" type="boolean" label="30235">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosFreeze" type="boolean" label="30236">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosSquareBurst" type="boolean" label="30237">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosSquareBurstSize" type="integer" label="30238">
+          <level>2</level>
+          <default>5</default>
+          <constraints><minimum>1</minimum><maximum>20</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchChaosRipple" type="boolean" label="30239">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosWipe" type="boolean" label="30240">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosScatter" type="boolean" label="30241">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchChaosScatterRate" type="integer" label="30242">
+          <level>2</level>
+          <default>30</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="glitchChaosScatterLength" type="integer" label="30243">
+          <level>2</level>
+          <default>20</default>
+          <constraints><minimum>1</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+      </group>
+
+      <group id="depth" label="30270">
+        <setting id="depthEnabled" type="boolean" label="30271">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="depthIntensity" type="integer" label="30272">
+          <level>1</level>
+          <default>50</default>
+          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="depthOverlay" type="boolean" label="30273">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+
+      <group id="layers" label="30280">
+        <setting id="layersEnabled" type="boolean" label="30281">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+    </category>
+
+    <!-- ============== MESSAGES ============== -->
+    <category id="messages" label="30300" help="30301">
+      <group id="messages-main" label="30310">
+        <setting id="messagesEnabled" type="boolean" label="30311">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="messages" type="string" label="30312">
+          <level>0</level>
+          <default>WAKE UP,FOLLOW THE WHITE RABBIT,THE MATRIX HAS YOU</default>
+          <control type="edit" format="string"/>
+        </setting>
+        <setting id="messageInterval" type="integer" label="30313">
+          <level>1</level>
+          <default>10</default>
+          <constraints><minimum>5</minimum><maximum>600</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="messageRandom" type="boolean" label="30314">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="messageDirection" type="string" label="30315">
+          <level>1</level>
+          <default>horizontal-lr</default>
+          <constraints>
+            <options>
+              <option label="30320">horizontal-lr</option>
+              <option label="30321">horizontal-rl</option>
+              <option label="30322">vertical-tb</option>
+              <option label="30323">vertical-bt</option>
+              <option label="30324">stream</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="messageFlash" type="boolean" label="30316">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="messagePulse" type="boolean" label="30317">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+
+      <group id="subliminal" label="30330">
+        <setting id="subliminal" type="boolean" label="30331">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="subliminalInterval" type="integer" label="30332">
+          <level>2</level>
+          <default>30</default>
+          <constraints><minimum>5</minimum><maximum>600</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="subliminalDuration" type="integer" label="30333">
+          <level>2</level>
+          <default>3</default>
+          <constraints><minimum>1</minimum><maximum>60</maximum></constraints>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="subliminalStream" type="boolean" label="30334">
+          <level>2</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="subliminalOverlay" type="boolean" label="30335">
+          <level>2</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="subliminalFlash" type="boolean" label="30336">
+          <level>2</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+    </category>
+
+    <!-- ============== KODI INPUT (NEW — Kodi-specific) ============== -->
+  </section>
+</settings>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon
+  id="screensaver.matrixrain"
+  version="@PROJECT_VERSION@"
+  name="Matrix Rain"
+  provider-name="mmadalone">
+  <requires>
+    <import addon="kodi.binary.instance.screensaver" minversion="@SCREENSAVER_INSTANCE_VERSION@" version="@SCREENSAVER_INSTANCE_VERSION@"/>
+  </requires>
+  <extension
+    point="xbmc.ui.screensaver"
+    library_linux="screensaver.matrixrain.so.@PROJECT_VERSION@"/>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Matrix Rain Screensaver</summary>
+    <description lang="en_GB">GPU-accelerated matrix-rain screensaver, ported from the UCR3 firmware fork (Qt 5.15 reference impl) into a Qt-free C++17 engine wrapped behind Kodi's binary screensaver SDK. Renders via GLES 2.0 / GL_OES_texture, FreeType-rastered glyph atlas with cached variants. ~70 tunable settings covering palette (green/blue/red/amber/white/purple/rainbow/rainbow_gradient/neon), charset (katakana/cjk/ascii/binary), motion (speed/density/trail length/direction/8-way), gravity auto-rotate, depth parallax with 3-plane layers, glow/fade, glitch effects (flash/stutter/reverse/random-color/directional), chaos bursts (surge/scramble/freeze/square-burst/ripple/wipe/scatter), and message/subliminal injection. Atlas dimensions automatically clamped to the GPU's GL_MAX_TEXTURE_SIZE (RPi5 V3D = 4096).</description>
+    <platform>linux</platform>
+    <license>GPL-2.0-or-later</license>
+    <source>https://github.com/mmadalone/screensaver.matrixrain</source>
+    <assets>
+      <icon>resources/icon.png</icon>
+      <fanart>resources/fanart.jpg</fanart>
+    </assets>
+  </extension>
+</addon>

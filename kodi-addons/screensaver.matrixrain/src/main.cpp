@@ -1,0 +1,727 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Kodi binary screensaver addon — Matrix Rain.
+// Wraps matrixrain_core (Qt-free engine) behind kodi::addon::CInstanceScreensaver.
+//
+// Render pipeline (single draw call per frame):
+//   matrixrain::RainSimulation  (tick at clamped 50/speed ms cadence)
+//        ↓ countVisibleQuads (single-layer) OR LayerPipeline.countVisibleQuads
+//   matrixrain::SingleLayerRenderer.renderAll → MatrixRainVertex[] + uint16[]
+//        ↓ glBufferData × 2
+//   glDrawElements(GL_TRIANGLES, ...)
+//
+// Atlas: FreeType (matrixrain::GlyphAtlas / LayerPipeline) → matrixrain::Image
+//        (BGRA premul) ↓ glTexImage2D(GL_RGBA, ...)
+// Fragment shader does `tex.bgra * v_color` to recover RGBA from BGRA upload.
+//
+// Cross-thread settings handoff per PLAN.md §6:
+//   SetSetting (Kodi main thread) stages into KodiConfigSource under
+//   m_settingsMutex + sets m_settingsDirty; Render (screensaver thread)
+//   drains under the lock at frame top.
+//
+// Multi-layer mode (3 depth planes — far/mid/near) follows UCR3
+// matrixrain.cpp:252-461 verbatim. Gravity uses matrixrain::GravityDirection
+// driven from the render thread (UCR3 used QTimer at 50 ms; we drive at the
+// same cadence from the simulation tick gate). Auto-rotate slider value-to-
+// engine mapping mirrors UCR3 setAutoRotateSpeed / setAutoRotateBend.
+
+#include "KodiConfigSource.h"
+
+#include "matrixrain/AtlasBuilder.h"
+#include "matrixrain/GlyphAtlas.h"
+#include "matrixrain/GravityDirection.h"
+#include "matrixrain/LayerPipeline.h"
+#include "matrixrain/RainSimulation.h"
+#include "matrixrain/SingleLayerRenderer.h"
+#include "matrixrain/Types.h"
+#include "matrixrain/Vertex.h"
+
+#include <kodi/AddonBase.h>
+#include <kodi/Filesystem.h>
+#include <kodi/General.h>
+#include <kodi/addon-instance/Screensaver.h>
+#include <kodi/gui/gl/GL.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+// ============================================================================
+// Shaders. GLES 2.0 syntax (forward-compatible with GLES 3.0 on RPi5 VC7);
+// explicit `precision highp float;` per Phase 3 §6 gotcha #6.
+// ============================================================================
+static constexpr const char* kVertexShader = R"(
+#version 100
+precision highp float;
+attribute vec2 a_position;
+attribute vec2 a_texcoord;
+attribute vec4 a_color;
+uniform vec2 u_screenSize;
+varying vec2 v_texcoord;
+varying vec4 v_color;
+void main() {
+    vec2 ndc = vec2(a_position.x / u_screenSize.x * 2.0 - 1.0,
+                    1.0 - a_position.y / u_screenSize.y * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_texcoord = a_texcoord;
+    v_color = a_color;
+}
+)";
+
+// Atlas pixels are in BGRA byte order (matrixrain::Image LE convention).
+// Uploaded as GL_RGBA, GL_UNSIGNED_BYTE → GPU samples them with channels
+// swapped. `tex.bgra` reverses that swap to recover true RGBA.
+static constexpr const char* kFragmentShader = R"(
+#version 100
+precision highp float;
+varying vec2 v_texcoord;
+varying vec4 v_color;
+uniform sampler2D u_atlas;
+void main() {
+    vec4 tex = texture2D(u_atlas, v_texcoord);
+    gl_FragColor = tex.bgra * v_color;
+}
+)";
+
+namespace matrix_kodi {
+
+class CMatrixRainScreensaver : public kodi::addon::CAddonBase,
+                               public kodi::addon::CInstanceScreensaver {
+public:
+    CMatrixRainScreensaver();
+    ~CMatrixRainScreensaver() override;
+
+    bool Start() override;
+    void Render() override;
+    void Stop() override;
+
+    ADDON_STATUS SetSetting(const std::string& settingName,
+                            const kodi::addon::CSettingValue& settingValue) override;
+
+private:
+    bool   compileShader(GLuint shader, const char* src, const char* tag);
+    GLuint linkProgram(GLuint vs, GLuint fs);
+    void   releaseGL();
+
+    // Atlas (re)build + GPU upload from current snapshot. Picks single-layer
+    // GlyphAtlas or LayerPipeline based on m_config->layersEnabled().
+    bool rebuildAtlas();
+
+    // Upload an Image to m_atlasTex (used by both single + layered paths).
+    void uploadImageToTexture(const matrixrain::Image& img);
+
+    // Fan out current snapshot to RainSimulation + LayerPipeline + GravityDirection.
+    void applyConfigToEngine();
+
+    // UCR3-style slider mappings (matrixrain.cpp:600-616).
+    static float autoRotateSpeedRadPerTick(int slider10to100);
+    static float autoRotateBendLerp(int slider5to100);
+
+    bool isAtlasSetting(const std::string& name) const;
+
+    // Engine state.
+    matrixrain::RainSimulation       m_sim;
+    matrixrain::GlyphAtlas           m_atlas;
+    matrixrain::SingleLayerRenderer  m_renderer;
+    matrixrain::LayerPipeline        m_layerPipeline;
+    matrixrain::GravityDirection     m_gravity;
+
+    // Per-frame scratch buffers, reused across calls.
+    std::vector<matrixrain::MatrixRainVertex> m_verts;
+    std::vector<uint16_t>                     m_indices;
+    std::vector<uint8_t>                      m_cellDrawn;
+    std::vector<int>                          m_sortOrder;
+    std::vector<uint32_t>                     m_streamColors;
+
+    // GL resources.
+    GLuint m_program{0};
+    GLuint m_vs{0};
+    GLuint m_fs{0};
+    GLuint m_vbo{0};
+    GLuint m_ibo{0};
+    GLuint m_atlasTex{0};
+    GLint  m_locScreenSize{-1};
+    GLint  m_locAtlas{-1};
+    GLint  m_attrPos{-1};
+    GLint  m_attrUV{-1};
+    GLint  m_attrColor{-1};
+
+    // GPU texture-size cap (queried once in Start) — clamps atlas dimensions
+    // so atlas-build doesn't produce a texture that exceeds GL_MAX_TEXTURE_SIZE
+    // (4096 on RPi5 V3D, much less than the 8192 that desktop GL drivers expose).
+    GLint m_glMaxTextureSize{0};
+
+    // Cross-thread settings handoff.
+    std::unique_ptr<KodiConfigSource> m_config;
+    std::mutex                        m_settingsMutex;
+    std::atomic<bool>                 m_settingsDirty{false};
+    std::atomic<bool>                 m_atlasDirty{false};
+    std::atomic<bool>                 m_layersToggleDirty{false};
+    bool                              m_lastLayersEnabled{false};
+
+    // Tick gate.
+    std::chrono::steady_clock::time_point m_lastTickTime{};
+
+    bool m_started{false};
+    bool m_haveAtlas{false};
+
+    std::string m_fontPath;
+    std::string m_atlasCacheDir;
+};
+
+// =====================================================================
+// Static mappers (mirror UCR3 matrixrain.cpp:603-613)
+// =====================================================================
+
+float CMatrixRainScreensaver::autoRotateSpeedRadPerTick(int v) {
+    v = std::clamp(v, 10, 100);
+    // Map 10..100% to 0.01..0.10 radians/tick (~60 s to ~6 s per revolution).
+    return 0.01f + (v - 10) * 0.001f;
+}
+
+float CMatrixRainScreensaver::autoRotateBendLerp(int v) {
+    v = std::clamp(v, 5, 100);
+    // Map 5..100% to 0.02..0.75 lerp rate (UCR3 setAutoRotateBend).
+    return 0.02f + (v - 5) * 0.00768f;
+}
+
+bool CMatrixRainScreensaver::isAtlasSetting(const std::string& n) const {
+    return n == "color"      || n == "colorMode"     ||
+           n == "fontSize"   || n == "charset"       ||
+           n == "fadeRate"   || n == "depthEnabled"  ||
+           n == "depthIntensity";
+}
+
+// =====================================================================
+// Lifecycle
+// =====================================================================
+
+CMatrixRainScreensaver::CMatrixRainScreensaver()
+    : m_config(std::make_unique<KodiConfigSource>()) {}
+
+CMatrixRainScreensaver::~CMatrixRainScreensaver() {
+    releaseGL();
+}
+
+bool CMatrixRainScreensaver::Start() {
+    kodi::Log(ADDON_LOG_INFO, "matrixrain: Start() w=%d h=%d", Width(), Height());
+
+    // 1. Pull current settings.
+    m_config->refreshFromKodi();
+    m_lastLayersEnabled = m_config->layersEnabled();
+
+    // 2. Resolve asset paths.
+    m_fontPath      = kodi::addon::GetAddonPath("resources/fonts/NotoSansMonoCJKjp.otf");
+    m_atlasCacheDir = kodi::addon::GetUserPath("atlas_cache");
+    kodi::vfs::CreateDirectory(m_atlasCacheDir);
+
+    // 3. Compile shaders + link program.
+    m_vs = glCreateShader(GL_VERTEX_SHADER);
+    m_fs = glCreateShader(GL_FRAGMENT_SHADER);
+    if (!compileShader(m_vs, kVertexShader,   "vertex"))   return false;
+    if (!compileShader(m_fs, kFragmentShader, "fragment")) return false;
+
+    m_program = linkProgram(m_vs, m_fs);
+    if (m_program == 0) return false;
+
+    m_locScreenSize = glGetUniformLocation(m_program, "u_screenSize");
+    m_locAtlas      = glGetUniformLocation(m_program, "u_atlas");
+    m_attrPos       = glGetAttribLocation (m_program, "a_position");
+    m_attrUV        = glGetAttribLocation (m_program, "a_texcoord");
+    m_attrColor     = glGetAttribLocation (m_program, "a_color");
+
+    // 4. VBO/IBO/atlas-tex.
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_glMaxTextureSize);
+    glGenBuffers(1, &m_vbo);
+    glGenBuffers(1, &m_ibo);
+    glGenTextures(1, &m_atlasTex);
+    glBindTexture(GL_TEXTURE_2D, m_atlasTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
+
+    // 5. LayerPipeline pre-load (always loads fonts; build is deferred).
+    m_layerPipeline.setEnabled(m_config->layersEnabled());
+    m_layerPipeline.loadFont("cjk",  m_fontPath);
+    m_layerPipeline.loadFont("mono", m_fontPath);
+
+    // 6. Initial atlas build (single or layered per setting).
+    if (!rebuildAtlas()) {
+        kodi::Log(ADDON_LOG_ERROR, "matrixrain: initial atlas build failed");
+        return false;
+    }
+
+    // 7. Apply non-atlas config FIRST so initStreams sees user-set direction,
+    //    density, depth, etc. (mid-run changes still go through SetSetting +
+    //    applyConfigToEngine in Render but for Kodi binary screensavers the
+    //    addon is unloaded on every Stop, so Start-time wiring is the only
+    //    propagation path — see PLAN.md Appendix F H1).
+    applyConfigToEngine();
+
+    // 8. Init streams using the correct config.
+    m_sim.initStreams(static_cast<float>(Width()),
+                      static_cast<float>(Height()),
+                      m_atlas.view());
+    if (m_layerPipeline.enabled() && m_layerPipeline.atlasReady()) {
+        m_layerPipeline.initAllLayers(static_cast<float>(Width()),
+                                      static_cast<float>(Height()));
+    }
+
+    // 9. Tick clock — pre-bias by 150 ms so first frame ticks immediately.
+    m_lastTickTime = std::chrono::steady_clock::now() - std::chrono::milliseconds(150);
+
+    m_started = true;
+    GLint glMaxTex = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMaxTex);
+    kodi::Log(ADDON_LOG_INFO,
+              "matrixrain: Start ok (mode=%s charset=%s size=%d layers=%d depth=%d) "
+              "atlasW=%d atlasH=%d glyphCount=%d variants=%d brightness=%d "
+              "GL_MAX_TEXTURE_SIZE=%d",
+              m_config->colorMode().c_str(), m_config->charset().c_str(),
+              m_config->fontSize(),
+              m_config->layersEnabled() ? 1 : 0,
+              m_config->depthEnabled() ? 1 : 0,
+              m_atlas.view().atlasW, m_atlas.view().atlasH,
+              m_atlas.view().glyphCount, m_atlas.view().colorVariants,
+              m_atlas.view().brightnessLevels,
+              static_cast<int>(glMaxTex));
+    return true;
+}
+
+void CMatrixRainScreensaver::Stop() {
+    kodi::Log(ADDON_LOG_INFO, "matrixrain: Stop()");
+    m_started = false;
+    releaseGL();
+}
+
+void CMatrixRainScreensaver::releaseGL() {
+    if (m_atlasTex) { glDeleteTextures(1, &m_atlasTex); m_atlasTex = 0; }
+    if (m_vbo)      { glDeleteBuffers (1, &m_vbo);      m_vbo = 0; }
+    if (m_ibo)      { glDeleteBuffers (1, &m_ibo);      m_ibo = 0; }
+    if (m_program)  { glDeleteProgram(m_program);       m_program = 0; }
+    if (m_vs)       { glDeleteShader (m_vs);            m_vs = 0; }
+    if (m_fs)       { glDeleteShader (m_fs);            m_fs = 0; }
+    m_haveAtlas = false;
+}
+
+// =====================================================================
+// Settings handoff
+// =====================================================================
+
+ADDON_STATUS CMatrixRainScreensaver::SetSetting(
+    const std::string& name, const kodi::addon::CSettingValue& v) {
+    std::lock_guard<std::mutex> lock(m_settingsMutex);
+
+    // Branch on stored type by name (no Kodi roundtrip).
+    if (name == "color" || name == "colorMode" || name == "charset" ||
+        name == "direction" || name == "messages" || name == "messageDirection") {
+        m_config->stage(name, v.GetString());
+    }
+    else if (name == "matrixSpeed" || name == "density"     || name == "trailLength" ||
+             name == "fontSize"    || name == "fadeRate"    || name == "glowFade" ||
+             name == "depthGlowMin"|| name == "autoRotateSpeed" ||
+             name == "autoRotateBend" || name == "glitchRate" ||
+             name == "glitchDirRate" || name == "glitchDirMask" ||
+             name == "glitchDirFade" || name == "glitchDirSpeed" ||
+             name == "glitchDirLength" || name == "glitchChaosFrequency" ||
+             name == "glitchChaosIntensity" ||
+             name == "glitchChaosSquareBurstSize" ||
+             name == "glitchChaosScatterRate" ||
+             name == "glitchChaosScatterLength" ||
+             name == "messageInterval" ||
+             name == "subliminalInterval" || name == "subliminalDuration" ||
+             name == "depthIntensity") {
+        m_config->stage(name, v.GetInt());
+    }
+    else {
+        m_config->stage(name, v.GetBoolean());
+    }
+
+    m_settingsDirty.store(true, std::memory_order_release);
+    if (isAtlasSetting(name)) {
+        m_atlasDirty.store(true, std::memory_order_release);
+    }
+    if (name == "layersEnabled") {
+        m_layersToggleDirty.store(true, std::memory_order_release);
+        m_atlasDirty.store(true, std::memory_order_release);  // layers needs different atlas pipe
+    }
+    kodi::Log(ADDON_LOG_DEBUG, "matrixrain: SetSetting %s -> dirty", name.c_str());
+    return ADDON_STATUS_OK;
+}
+
+// =====================================================================
+// Atlas build + config fan-out
+// =====================================================================
+
+void CMatrixRainScreensaver::uploadImageToTexture(const matrixrain::Image& img) {
+    if (img.empty()) return;
+    glBindTexture(GL_TEXTURE_2D, m_atlasTex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
+                 img.width, img.height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, img.pixels.data());
+}
+
+bool CMatrixRainScreensaver::rebuildAtlas() {
+    matrixrain::AtlasInputs in;
+    in.color          = m_config->color();
+    in.colorMode      = m_config->colorMode();
+    in.fontSize       = m_config->fontSize();
+    in.charset        = m_config->charset();
+    in.fadeRate       = static_cast<float>(m_config->fadeRate()) / 100.0f;
+    in.depthEnabled   = m_config->depthEnabled();
+    in.depthIntensity = m_config->depthIntensity();
+    in.maxTextureSize  = static_cast<int>(m_glMaxTextureSize);
+    in.glyphSpacingPct = m_config->glyphSpacing();
+
+    if (m_layerPipeline.enabled()) {
+        // Multi-layer build: 3 atlases composed vertically into one combined texture.
+        matrixrain::BuildTimings t;
+        m_layerPipeline.build(in, t, m_atlasCacheDir);
+        m_layerPipeline.syncLayerConfig(m_sim, m_config->autoRotateBend());
+        m_layerPipeline.clearNeedsRebuild();
+
+        if (!m_layerPipeline.atlasReady()) {
+            kodi::Log(ADDON_LOG_ERROR, "matrixrain: layer pipeline atlas build failed");
+            return false;
+        }
+        const matrixrain::Image& img = m_layerPipeline.combinedAtlasImage();
+        uploadImageToTexture(img);
+        // Keep the single-layer m_atlas in sync (used as the primary sim's
+        // AtlasView for char grid sizing + brightness map). UCR3 does the
+        // same — see matrixrain.cpp:358 (m_sim.initStreams(... m_atlas)).
+        bool fontOk = m_atlas.loadFont("cjk",  m_fontPath);
+        fontOk      = m_atlas.loadFont("mono", m_fontPath) && fontOk;
+        if (fontOk) {
+            matrixrain::AtlasBuilder::buildSingle(m_atlas, in, m_atlasCacheDir);
+        }
+        kodi::Log(ADDON_LOG_INFO,
+                  "matrixrain: layer atlas built (mode=%s totalMs=%lld cacheHit=%d)",
+                  in.colorMode.c_str(), static_cast<long long>(t.totalMs),
+                  t.cacheHit ? 1 : 0);
+        m_haveAtlas = true;
+        return true;
+    }
+
+    // Single-layer path.
+    bool fontOk = m_atlas.loadFont("cjk",  m_fontPath);
+    fontOk      = m_atlas.loadFont("mono", m_fontPath) && fontOk;
+    if (!fontOk) {
+        kodi::Log(ADDON_LOG_ERROR, "matrixrain: failed to load font %s",
+                  m_fontPath.c_str());
+        return false;
+    }
+
+    matrixrain::AtlasBuildResult r =
+        matrixrain::AtlasBuilder::buildSingle(m_atlas, in, m_atlasCacheDir);
+    if (!m_atlas.isBuilt()) return false;
+
+    uploadImageToTexture(m_atlas.image());
+    kodi::Log(ADDON_LOG_INFO,
+              "matrixrain: atlas built (mode=%s charset=%s size=%d cacheHit=%d total=%lldms variants=%d)",
+              in.colorMode.c_str(), in.charset.c_str(), in.fontSize,
+              r.cacheHit ? 1 : 0,
+              static_cast<long long>(r.totalMs),
+              m_atlas.colorVariants());
+    m_haveAtlas = true;
+    return true;
+}
+
+void CMatrixRainScreensaver::applyConfigToEngine() {
+    // Motion + visual.
+    m_sim.setSpeed       (m_config->speed());
+    m_sim.setDensity     (m_config->density());
+    m_sim.setTrailLength (m_config->trailLength());
+    m_sim.setGlow        (m_config->glow());
+    m_sim.setInvertTrail (m_config->invertTrail());
+    m_sim.setDirection   (m_config->direction());
+    m_sim.setCharset     (m_config->charset());
+
+    // Gravity. Three-piece wiring (mirrors UCR3 setGravityMode +
+    // setAutoRotateSpeed + setAutoRotateBend).
+    const bool gravOn = m_config->gravityMode();
+    m_sim.setGravityMode(gravOn);
+    m_sim.setGravityLerpRate(autoRotateBendLerp(m_config->autoRotateBend()));
+    m_gravity.setAutoRotateSpeed(autoRotateSpeedRadPerTick(m_config->autoRotateSpeed()));
+    if (gravOn) m_gravity.startAutoRotation(); else m_gravity.stopAutoRotation();
+
+    // Glitch core.
+    m_sim.setGlitch          (m_config->glitch());
+    m_sim.setGlitchRate      (m_config->glitchRate());
+    m_sim.setGlitchFlash     (m_config->glitchFlash());
+    m_sim.setGlitchStutter   (m_config->glitchStutter());
+    m_sim.setGlitchReverse   (m_config->glitchReverse());
+    m_sim.setGlitchDirection (m_config->glitchDirection());
+    m_sim.setGlitchDirRate   (m_config->glitchDirRate());
+    m_sim.setGlitchDirMask   (m_config->glitchDirMask());
+    m_sim.setGlitchDirFade   (m_config->glitchDirFade());
+    m_sim.setGlitchDirSpeed  (m_config->glitchDirSpeed());
+    m_sim.setGlitchDirLength (m_config->glitchDirLength());
+    m_sim.setGlitchRandomColor(m_config->glitchRandomColor());
+
+    // Glitch chaos.
+    m_sim.setGlitchChaos              (m_config->glitchChaos());
+    m_sim.setGlitchChaosFrequency     (m_config->glitchChaosFrequency());
+    m_sim.setGlitchChaosIntensity     (m_config->glitchChaosIntensity());
+    m_sim.setGlitchChaosSurge         (m_config->glitchChaosSurge());
+    m_sim.setGlitchChaosScramble      (m_config->glitchChaosScramble());
+    m_sim.setGlitchChaosFreeze        (m_config->glitchChaosFreeze());
+    m_sim.setGlitchChaosSquareBurst   (m_config->glitchChaosSquareBurst());
+    m_sim.setGlitchChaosSquareBurstSize(m_config->glitchChaosSquareBurstSize());
+    m_sim.setGlitchChaosRipple        (m_config->glitchChaosRipple());
+    m_sim.setGlitchChaosWipe          (m_config->glitchChaosWipe());
+    m_sim.setGlitchChaosScatter       (m_config->glitchChaosScatter());
+    m_sim.setGlitchChaosScatterRate   (m_config->glitchChaosScatterRate());
+    m_sim.setGlitchChaosScatterLength (m_config->glitchChaosScatterLength());
+
+    // Tap-effect bounds. Inert in Kodi (no touch input) but keep the engine
+    // state consistent — never null. Per PLAN §13 these are dead weight.
+    m_sim.setTapBurstCount      (m_config->tapBurstCount());
+    m_sim.setTapBurstLength     (m_config->tapBurstLength());
+    m_sim.setTapSpawnCount      (m_config->tapSpawnCount());
+    m_sim.setTapSpawnLength     (m_config->tapSpawnLength());
+    m_sim.setTapSquareBurstSize (m_config->tapSquareBurstSize());
+
+    // Messages + subliminal.
+    {
+        const std::string& s = m_config->messages();
+        std::u32string u32; u32.reserve(s.size());
+        for (unsigned char c : s) u32.push_back(static_cast<char32_t>(c));
+        m_sim.setMessages(u32);
+    }
+    m_sim.setMessagesEnabled    (m_config->messagesEnabled());
+    m_sim.setMessageInterval    (m_config->messageInterval());
+    m_sim.setMessageRandom      (m_config->messageRandom());
+    m_sim.setMessageDirection   (m_config->messageDirection());
+    m_sim.setMessageFlash       (m_config->messageFlash());
+    m_sim.setMessagePulse       (m_config->messagePulse());
+    m_sim.setSubliminal         (m_config->subliminal());
+    m_sim.setSubliminalInterval (m_config->subliminalInterval());
+    m_sim.setSubliminalDuration (m_config->subliminalDuration());
+    m_sim.setSubliminalStream   (m_config->subliminalStream());
+    m_sim.setSubliminalOverlay  (m_config->subliminalOverlay());
+    m_sim.setSubliminalFlash    (m_config->subliminalFlash());
+
+    // Depth.
+    m_sim.setDepthEnabled   (m_config->depthEnabled());
+    m_sim.setDepthIntensity (m_config->depthIntensity());
+    m_sim.setDepthOverlay   (m_config->depthOverlay());
+
+    // Layered fan-out — sync per-layer scaled config from primary sim.
+    // Cheap (setters guard on value change), per UCR3 matrixrain.cpp:256.
+    if (m_layerPipeline.enabled()) {
+        m_layerPipeline.syncLayerConfig(m_sim, m_config->autoRotateBend());
+    }
+}
+
+// =====================================================================
+// Render
+// =====================================================================
+
+void CMatrixRainScreensaver::Render() {
+    if (!m_started) return;
+
+    // 1. Apply staged settings between frames.
+    if (m_settingsDirty.exchange(false, std::memory_order_acq_rel)) {
+        std::lock_guard<std::mutex> lock(m_settingsMutex);
+
+        // Pick up layers toggle BEFORE applyConfig (so the right pipeline
+        // gets the new values).
+        if (m_layersToggleDirty.exchange(false, std::memory_order_acq_rel)) {
+            const bool target = m_config->layersEnabled();
+            if (target != m_lastLayersEnabled) {
+                m_layerPipeline.setEnabled(target);
+                if (target) {
+                    m_layerPipeline.loadFont("cjk",  m_fontPath);
+                    m_layerPipeline.loadFont("mono", m_fontPath);
+                }
+                m_lastLayersEnabled = target;
+                m_atlasDirty.store(true, std::memory_order_release);
+            }
+        }
+
+        applyConfigToEngine();
+
+        if (m_atlasDirty.exchange(false, std::memory_order_acq_rel) ||
+            m_layerPipeline.needsRebuild()) {
+            rebuildAtlas();
+            m_sim.initStreams(static_cast<float>(Width()),
+                              static_cast<float>(Height()),
+                              m_atlas.view());
+            if (m_layerPipeline.enabled() && m_layerPipeline.atlasReady()) {
+                m_layerPipeline.initAllLayers(static_cast<float>(Width()),
+                                              static_cast<float>(Height()));
+            }
+        }
+    }
+    if (!m_haveAtlas) return;
+
+    // 2. Throttle simulation tick.
+    auto now           = std::chrono::steady_clock::now();
+    const float spd    = std::max(0.01f, m_sim.speed());
+    const int tickMs   = std::clamp(static_cast<int>(50.0f / spd), 25, 150);
+    auto elapsedMs     = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             now - m_lastTickTime).count();
+    if (elapsedMs >= tickMs) {
+        // Gravity tick first (unconditional but no-op if not auto-rotating).
+        // When active, push direction into sim + layers (UCR3 ctor lambda
+        // matrixrain.cpp:153-158).
+        if (m_gravity.isAutoRotating()) {
+            m_gravity.tick();
+            if (m_sim.gravityMode()) {
+                m_sim.setGravityDirection(m_gravity.dxF(), m_gravity.dyF());
+                if (m_layerPipeline.enabled())
+                    m_layerPipeline.applyGravityDirection(m_gravity.dxF(),
+                                                          m_gravity.dyF());
+            }
+        }
+
+        if (m_layerPipeline.enabled()) {
+            m_layerPipeline.syncLayerConfig(m_sim, m_config->autoRotateBend());
+            m_layerPipeline.advanceTick();
+        }
+        m_sim.advanceSimulation(m_atlas.view());
+        m_lastTickTime = now;
+    }
+
+    // 3. Compute base vertex color (UCR3 matrixrain.cpp:415-417).
+    // Depth on  → atlas is rendered white; per-vertex provides the hue.
+    // Depth off → atlas already has the colors baked in; vertex is white.
+    const matrixrain::Color primary = matrixrain::resolveColor(
+        m_config->colorMode(), m_config->color());
+    const uint32_t baseVertex = m_config->depthEnabled()
+        ? matrixrain::packColor(primary)
+        : 0xFFFFFFFFu;
+    const int glowFade = std::clamp(m_config->glowFade(), 0, 100);
+
+    // 4. Count + size geometry, depending on render path.
+    int n = 0;
+    if (m_layerPipeline.enabled() && m_layerPipeline.atlasReady()) {
+        n = m_layerPipeline.countVisibleQuads(glowFade);
+    } else {
+        n = m_renderer.countVisibleQuads(
+                m_sim, m_atlas.view(), m_cellDrawn, m_sortOrder, glowFade);
+    }
+    if (n <= 0) return;
+
+    // Cap at uint16 index limit (LayerPipeline + glitch overflow guard,
+    // UCR3 matrixrain.cpp:432).
+    n = std::min(n, matrixrain::MAX_EMIT_VERTICES / 4);
+    if (static_cast<int>(m_verts.size())   < n * 4) m_verts.resize  (n * 4);
+    if (static_cast<int>(m_indices.size()) < n * 6) m_indices.resize(n * 6);
+
+    int vi = 0;
+    int ii = 0;
+    if (m_layerPipeline.enabled() && m_layerPipeline.atlasReady()) {
+        m_layerPipeline.renderAll(
+            m_verts.data(), m_indices.data(), vi, ii,
+            static_cast<float>(Width()), static_cast<float>(Height()),
+            baseVertex,
+            m_sortOrder, m_streamColors,
+            glowFade,
+            primary, m_config->colorMode());
+    } else {
+        // m_cellDrawn.fill(0) is load-bearing — countVisibleQuads filled it with
+        // priority bytes for occlusion; renderStreamTrails needs a clear slate so
+        // the same priority gate runs from scratch (mirrors UCR3 matrixrain.cpp:467).
+        std::fill(m_cellDrawn.begin(), m_cellDrawn.end(), uint8_t{0});
+        m_renderer.renderAll(
+            m_verts.data(), m_indices.data(), vi, ii,
+            m_sim, m_atlas.view(),
+            m_cellDrawn, m_sortOrder, m_streamColors,
+            static_cast<float>(Width()), static_cast<float>(Height()),
+            baseVertex,
+            glowFade,
+            m_config->depthGlow(), m_config->depthGlowMin(),
+            primary, m_config->colorMode());
+    }
+    if (vi <= 0 || ii <= 0) return;
+
+    // 5. Upload + draw.
+    glUseProgram(m_program);
+    glUniform2f(m_locScreenSize,
+                static_cast<float>(Width()),
+                static_cast<float>(Height()));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_atlasTex);
+    glUniform1i(m_locAtlas, 0);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);  // premultiplied alpha
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+
+    glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(vi * sizeof(matrixrain::MatrixRainVertex)),
+                 m_verts.data(), GL_STREAM_DRAW);
+
+    constexpr GLsizei stride = sizeof(matrixrain::MatrixRainVertex);
+    glEnableVertexAttribArray(static_cast<GLuint>(m_attrPos));
+    glVertexAttribPointer(static_cast<GLuint>(m_attrPos), 2, GL_FLOAT, GL_FALSE,
+                          stride, reinterpret_cast<const void*>(0));
+    glEnableVertexAttribArray(static_cast<GLuint>(m_attrUV));
+    glVertexAttribPointer(static_cast<GLuint>(m_attrUV), 2, GL_FLOAT, GL_FALSE,
+                          stride, reinterpret_cast<const void*>(2 * sizeof(float)));
+    glEnableVertexAttribArray(static_cast<GLuint>(m_attrColor));
+    glVertexAttribPointer(static_cast<GLuint>(m_attrColor), 4, GL_UNSIGNED_BYTE, GL_TRUE,
+                          stride, reinterpret_cast<const void*>(4 * sizeof(float)));
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(ii * sizeof(uint16_t)),
+                 m_indices.data(), GL_STREAM_DRAW);
+
+    glDrawElements(GL_TRIANGLES, ii, GL_UNSIGNED_SHORT, nullptr);
+
+    glDisableVertexAttribArray(static_cast<GLuint>(m_attrPos));
+    glDisableVertexAttribArray(static_cast<GLuint>(m_attrUV));
+    glDisableVertexAttribArray(static_cast<GLuint>(m_attrColor));
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glUseProgram(0);
+}
+
+// =====================================================================
+// Shader helpers
+// =====================================================================
+
+bool CMatrixRainScreensaver::compileShader(GLuint sh, const char* src, const char* tag) {
+    glShaderSource(sh, 1, &src, nullptr);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (ok == GL_TRUE) return true;
+    char log[1024] = {};
+    GLsizei n = 0;
+    glGetShaderInfoLog(sh, static_cast<GLsizei>(sizeof(log) - 1), &n, log);
+    kodi::Log(ADDON_LOG_ERROR, "matrixrain: %s shader compile failed: %s", tag, log);
+    return false;
+}
+
+GLuint CMatrixRainScreensaver::linkProgram(GLuint vs, GLuint fs) {
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (ok == GL_TRUE) return prog;
+    char log[1024] = {};
+    GLsizei n = 0;
+    glGetProgramInfoLog(prog, static_cast<GLsizei>(sizeof(log) - 1), &n, log);
+    kodi::Log(ADDON_LOG_ERROR, "matrixrain: program link failed: %s", log);
+    glDeleteProgram(prog);
+    return 0;
+}
+
+}  // namespace matrix_kodi
+
+ADDONCREATOR(matrix_kodi::CMatrixRainScreensaver)

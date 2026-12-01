@@ -1,0 +1,182 @@
+// Copyright (c) 2026 madalone. Multi-layer rain pipeline (3 depth planes: far, mid, near).
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Phase 2 port of UCR3's src/ui/matrixrain/layerpipeline.{h,cpp}. Translates Qt
+// types to matrixrain core types (Color / std::string / std::vector / float /
+// int64_t / uint8/16/32). Compose pass is a manual BGRA-row memcpy (replaces
+// QPainter::drawImage) but produces byte-identical output (both QImage::Format_
+// ARGB32_Premultiplied on LE and matrixrain::Image use BGRA byte order).
+
+#pragma once
+
+#include "matrixrain/AtlasBuilder.h"
+#include "matrixrain/GlyphAtlas.h"
+#include "matrixrain/RainSimulation.h"
+#include "matrixrain/Types.h"
+#include "matrixrain/Vertex.h"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace matrixrain {
+
+// Per-layer scaling constants. Values mirror UCR3 layerpipeline.h:28-36 verbatim.
+constexpr float LAYER_FAR_FONT_SCALE      = 0.65f;
+constexpr float LAYER_NEAR_FONT_SCALE     = 1.35f;
+constexpr float LAYER_FAR_SPEED_SCALE     = 0.5f;
+constexpr float LAYER_NEAR_SPEED_SCALE    = 1.5f;
+constexpr float LAYER_FAR_DENSITY_SCALE   = 0.35f;
+constexpr float LAYER_NEAR_DENSITY_SCALE  = 0.25f;
+constexpr int   LAYER_FAR_TRAIL_PCT       = 50;
+constexpr int   LAYER_NEAR_TRAIL_PCT      = 120;
+constexpr float LAYER_FAR_BRIGHTNESS      = 0.30f;
+
+// Phase-timing instrumentation output from LayerPipeline::build(). qint64 -> int64_t.
+struct BuildTimings {
+    int64_t cacheKeyMs{0};
+    int64_t layerBuildMs[3]{0, 0, 0};
+    int64_t composeMs{0};
+    int64_t remapMs{0};
+    int64_t syncMs{0};
+    int64_t totalMs{0};
+    bool    cacheHit{false};
+};
+
+class LayerPipeline {
+ public:
+    static constexpr int LAYER_COUNT = 3;
+
+    LayerPipeline();
+    ~LayerPipeline();
+
+    // Owns 3 GlyphAtlas instances (each PIMPL FreeType) -- non-copyable, movable.
+    LayerPipeline(const LayerPipeline&)            = delete;
+    LayerPipeline& operator=(const LayerPipeline&) = delete;
+    LayerPipeline(LayerPipeline&&) noexcept;
+    LayerPipeline& operator=(LayerPipeline&&) noexcept;
+
+    // ----- Configuration (main thread) -----
+    bool enabled() const { return m_enabled; }
+    void setEnabled(bool v) {
+        if (m_enabled == v) return;
+        m_enabled = v;
+        m_needsRebuild = true;
+    }
+    bool needsRebuild() const { return m_needsRebuild; }
+    void clearNeedsRebuild()  { m_needsRebuild = false; }
+
+    // Load a TTF/OTF font face into all 3 layer atlases under `alias`. Mirrors
+    // GlyphAtlas::loadFont; required before build() so each layer can rasterize.
+    bool loadFont(std::string_view alias, std::string_view fontPath);
+
+    // ----- Atlas / build (main thread) -----
+    // Build 3 layer atlases (with per-layer scaled fontSizes), compose them
+    // vertically into m_combinedAtlasImage, remap UVs into the combined space.
+    // Per-layer caching is delegated to AtlasBuilder::buildSingle (which handles
+    // both in-memory and on-disk .atlas binary cache when cacheDir is non-empty).
+    // Writes phase timings into timingsOut. Caller invokes syncLayerConfig()
+    // afterwards to forward the primary sim's runtime config to the 3 layer sims.
+    void build(const AtlasInputs& inputs, BuildTimings& timingsOut,
+               std::string_view cacheDir = {});
+
+    // Forward primary sim config to all 3 layer sims with per-layer scaling.
+    // Per-tick after build (and on settings changes); cheap -- setters guard on
+    // value change.
+    void syncLayerConfig(const RainSimulation& primarySim, int autoRotateBend);
+
+    // Advance all 3 layer simulations by one tick (caller-driven cadence).
+    void advanceTick();
+
+    // ----- Setter fan-out helpers (main thread) -----
+    void applyDirection(std::string_view dir);
+    void applyGravityMode(bool g);
+    void applyGravityDirection(float dx, float dy);
+    void applyGravityLerpRate(float rate);
+    void applySpawnSuppress(bool v);
+    void applyDrainSpeedMultiplier(float v);
+    void applyDrainMode(int v);
+    void applyClearSubliminalCells();
+    void applyResetAfterScreenOff();
+
+    // ----- Render (called at GPU sync point; main thread blocked) -----
+    void initAllLayers(float width, float height);
+
+    // Counts trail + residual + glitch + message + overlay quads across 3 layers.
+    // Resets per-layer cellDrawn arrays as a side effect (renderAll relies on it).
+    int countVisibleQuads(int glowFade);
+
+    // Render all 3 layers in painter's order (far -> mid -> near). Mid-layer-
+    // exclusive: residual glow cells + glitch trails + message flash + message
+    // overlay. sortOrderScratch / streamColorScratch are caller-owned per-frame
+    // scratch buffers shared with the single-layer render path.
+    void renderAll(MatrixRainVertex* verts, uint16_t* ixBuf,
+                   int& vi, int& ii,
+                   float width, float height,
+                   uint32_t baseVertexColor,
+                   std::vector<int>& sortOrderScratch,
+                   std::vector<uint32_t>& streamColorScratch,
+                   int glowFade,
+                   Color primaryColor,
+                   std::string_view colorMode);
+
+    // ----- Accessors -----
+    // Mid (layer index 1) is interactive -- routed glitch/chaos/tap from caller.
+    RainSimulation&   midSim()             { return m_layers[1].sim; }
+    const GlyphAtlas& midAtlas() const     { return m_layers[1].atlas; }
+
+    // Combined atlas pixel buffer for GPU upload. takeCombinedAtlasImage moves
+    // it out (frees CPU memory).
+    const Image& combinedAtlasImage() const noexcept { return m_combinedAtlasImage; }
+    Image        takeCombinedAtlasImage() noexcept;
+    void         clearCombinedAtlasImage() noexcept   { m_combinedAtlasImage = Image{}; }
+
+    // Mid layer atlas built (gates initAllLayers + the addon's renderable check).
+    bool atlasReady() const { return m_layers[1].atlas.glyphW() > 0; }
+
+    const BuildTimings& timings() const { return m_lastTimings; }
+
+ private:
+    struct RainLayer {
+        RainSimulation sim;
+        GlyphAtlas     atlas;
+        std::vector<uint8_t> cellDrawn;  // per-cell depth priority (0=undrawn, 1/2/3=far/mid/near)
+        float fontScale{1.0f};
+        float speedScale{1.0f};
+        float densityScale{1.0f};
+        int   trailPct{100};
+        float brightnessMul{1.0f};
+        bool  isInteractive{false};
+    };
+
+    void renderLayerStreamTrails(int layerIdx, MatrixRainVertex* verts, uint16_t* ixBuf,
+                                 int& vi, int& ii,
+                                 float width, float height,
+                                 std::vector<int>& sortOrderScratch,
+                                 std::vector<uint32_t>& streamColorScratch,
+                                 Color primaryColor,
+                                 std::string_view colorMode);
+    void renderLayerResidualCells(int layerIdx, MatrixRainVertex* verts, uint16_t* ixBuf,
+                                  int& vi, int& ii,
+                                  float width, float height,
+                                  uint32_t baseVertexColor,
+                                  int glowFade);
+    void renderMidInteractiveOverlays(MatrixRainVertex* verts, uint16_t* ixBuf,
+                                      int& vi, int& ii,
+                                      float width, float height,
+                                      uint32_t baseVertexColor);
+
+    RainLayer    m_layers[LAYER_COUNT];
+    Image        m_combinedAtlasImage;
+    bool         m_enabled{false};
+    bool         m_needsRebuild{false};
+    BuildTimings m_lastTimings;
+
+    // Instance-scoped cache key. The disk cache (per-layer .atlas files) provides
+    // cross-instance persistence; this gates redundant build() calls within the
+    // same instance lifetime.
+    std::string  m_lastCacheKey;
+};
+
+}  // namespace matrixrain
