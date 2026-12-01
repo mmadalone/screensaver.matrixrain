@@ -63,6 +63,7 @@ struct StreamState {
     int  flashFrames{0};     // > 0 = stream at full brightness (flash glitch)
     int  tapTicksLeft{0};    // a tap stream's remaining life in moving ticks, its guard against never leaving
     float depthFactor{1.0f}; // 3D depth parallax: 0.6 (far) to 1.4 (near)
+    int  ordinal{0};         // index in m_streams (set by initStreams); keys the lane and the lane hue in spawnStream
 
     // Position history ring buffer.
     std::array<int, MAX_TRAIL_HISTORY> histCol{};
@@ -95,8 +96,12 @@ enum ChaosType : int {
     ChaosWipe        = 1 << 6,
 };
 
+struct TestAccess;  // defined only by the tests (test/TestAccess.h): reaches private state, no effect on layout
+
 // Pure C++ simulation engine for Matrix rain.
 class RainSimulation {
+    friend struct TestAccess;
+
  public:
     RainSimulation();
 
@@ -309,7 +314,16 @@ class RainSimulation {
     float m_dyF{1.0f};
     bool m_gravityMode{false};
     float m_gravityLerpRate{0.08f};
+    // Gravity-mode 2-D spawn walk: a flat cell index (col + row * cols), advanced by coprimeGoldenStep(cols * rows)
+    // so every cell is visited. initStreams does not reset it.
     int m_gravitySpawnRow{0};
+    // Cardinal lane walk when there are fewer streams than lanes: the next k of goldenLane(k, lanes).
+    // initStreams sets it to the stream count (streams 0..N-1 start on goldenLane(0..N-1)). Remote 98a8597.
+    int m_spreadCursor{0};
+    int m_atlasColorVariants{1};  // atlas.colorVariants at initStreams; > 1 = per-lane golden hue in spawnStream
+    // The rain's own streams: the first m_rainStreamCount entries of m_streams (set by initStreams); tap streams
+    // in flight come after them (remote v1.6.6).
+    int m_rainStreamCount{0};
     std::string m_savedDirection;
 
     bool m_spawnSuppress{false};

@@ -35,6 +35,13 @@ int coprimeGoldenStep(int n) {
     return step;
 }
 
+// k-th lane of the golden walk over n lanes: the step is coprime with n, so k = 0..n-1 visits every lane once and
+// consecutive k land ~0.62 n apart. RNG-free. (k % n) * step < n^2 <= MAX_QUADS^2 fits in int. Remote 98a8597.
+int goldenLane(int k, int n) { return (n <= 1) ? 0 : ((k % n) * coprimeGoldenStep(n)) % n; }
+
+// Golden-ratio hue for a stream key: consecutive keys get maximally spread hues (rainbow / neon atlases).
+int goldenHue(int key, int variants) { return static_cast<int>(key * GOLDEN_RATIO * variants) % variants; }
+
 // fuzzy compare for floats (Qt's qFuzzyCompare uses 1e-5f).
 inline bool fuzzyEq(float a, float b) {
     return std::fabs(a - b) <= 1e-5f * std::min(std::fabs(a), std::fabs(b));
@@ -115,6 +122,8 @@ void RainSimulation::spawnStream(StreamState& s, bool stagger) {
         else if (m_dy < 0) s.headRow = m_gridRows - 1 + offset;
         else if (m_dx > 0) s.headCol = -offset;
         else               s.headCol = m_gridCols - 1 + offset;
+        // In gravity mode, direction changes without reinit — spread BOTH axes
+        // using coprime golden ratio step so every row and column is visited.
         if (m_gravityMode) {
             int cols = std::max(1, m_gridCols);
             int rows = std::max(1, m_gridRows);
@@ -122,6 +131,28 @@ void RainSimulation::spawnStream(StreamState& s, bool stagger) {
             s.headCol = m_gravitySpawnRow % cols;
             s.headRow = (m_gravitySpawnRow / cols) % rows;
             m_gravitySpawnRow = (m_gravitySpawnRow + step) % (cols * rows);
+        } else {
+            // Remote 98a8597 (v1.6.6 form). Lane = cross axis. >= 1 stream per lane: keep goldenLane(ordinal).
+            // Fewer streams than lanes: each respawn takes the next walk lane, so all lanes rain within `lanes`
+            // respawns. Written on every cardinal spawn, so a stream that drifted off its lane (gravity off without
+            // restart, a Direction change turning running streams) is back on the grid.
+            const bool vertical = (m_dy != 0);
+            const int lanes = std::max(1, vertical ? m_gridCols : m_gridRows);
+            int lane, hueKey;  // hueKey == index in the old `i % lanes` layout: same hue per (lane, lap)
+            // the rain's own streams: tap streams in flight (after them in the list) take no lane
+            if (stagger || m_rainStreamCount >= lanes) {  // stagger == called from initStreams
+                lane = goldenLane(s.ordinal, lanes);
+                hueKey = lane + (s.ordinal / lanes) * lanes;
+            } else {
+                const int k = m_spreadCursor % lanes;
+                m_spreadCursor = k + 1;
+                lane = goldenLane(k, lanes);
+                hueKey = lane;
+            }
+            if (vertical) s.headCol = lane;
+            else          s.headRow = lane;
+            if (!m_depthEnabled && m_atlasColorVariants > 1)  // Color layers re-rolls the hue per spawn instead
+                s.colorVariant = goldenHue(hueKey, m_atlasColorVariants);
         }
     } else {
         int edgeLen = m_gridCols + m_gridRows;
@@ -195,14 +226,19 @@ void RainSimulation::initStreams(float screenWidth, float screenHeight, const At
     int numStreams = std::max(1, static_cast<int>(baseStreams * m_density));
 
     numStreams = std::min(numStreams, std::max(m_gridCols, m_gridRows) * 3);
+    // Sparse lanes: init gives stream i goldenLane(i), so the walk resumes at N and the first respawns fill
+    // exactly the lanes that start out dry (remote 98a8597).
+    m_spreadCursor = numStreams;
 
     m_streams.resize(static_cast<std::size_t>(numStreams));
+    m_rainStreamCount = numStreams;
     auto total = static_cast<std::size_t>(m_gridCols) * static_cast<std::size_t>(m_gridRows);
     m_charGrid.assign(total, 0);
     m_cellAge.assign(total, CELL_AGE_MAX);
     m_message.resize(m_gridCols, m_gridRows);
     m_glitch.resize(m_gridCols, m_gridRows);
     m_depthVariantBase = atlas.hasDepthVariants ? atlas.depthVariantBase : 0;
+    m_atlasColorVariants = atlas.colorVariants;
 
     std::uniform_int_distribution<int> charDist(0, std::max(0, atlas.glyphCount - 1));
     for (int i = 0; i < isize(m_charGrid); ++i)
@@ -210,26 +246,19 @@ void RainSimulation::initStreams(float screenWidth, float screenHeight, const At
 
     for (int i = 0; i < numStreams; ++i) {
         auto& s = m_streams[i];
+        s.ordinal = i;  // keys the stream's lane and lane hue in spawnStream
 
+        // Golden ratio color distribution: maximally spread hues across adjacent streams.
+        // When depth is enabled, colorVariant is reassigned by assignDepthColorVariant after spawn.
+        // Cardinal rain without gravity: spawnStream re-keys it by lane (same hue per (lane, lap)).
         if (!m_depthEnabled && atlas.colorVariants > 1)
-            s.colorVariant = static_cast<int>(i * GOLDEN_RATIO * atlas.colorVariants) % atlas.colorVariants;
+            s.colorVariant = goldenHue(i, atlas.colorVariants);
         else
             s.colorVariant = atlas.hasDepthVariants ? atlas.depthVariantBase : 0;
 
-        // Spread initial stream positions uniformly across each axis. When
-        // numStreams >= gridDim, plain modulo wraps and gives multiple streams
-        // per col/row. When numStreams < gridDim (large display, low density),
-        // plain modulo would cluster all streams on the low edge — multiply-
-        // then-divide spreads them across the full grid so density < 100%
-        // leaves uniformly-distributed gaps rather than a blank right strip.
-        {
-            const int cols = std::max(1, m_gridCols);
-            const int rows = std::max(1, m_gridRows);
-            const int ns   = std::max(1, numStreams);
-            s.headCol = (numStreams >= cols) ? (i % cols) : (i * cols) / ns;
-            s.headRow = (numStreams >= rows) ? (i % rows) : (i * rows) / ns;
-        }
-
+        // spawnStream sets both axes: entry offset + lane (cardinal), the gravity 2-D walk, or a diagonal entry.
+        // (Up to 1.0.0 the port spread the starting lanes evenly here, its own fix for v1.4.43's `i % cols`;
+        // the remote's lane walk above replaces both.)
         spawnStream(s, true);
         assignDepthColorVariant(s, atlas);
     }
