@@ -30,3 +30,7 @@ target_compile_definitions(test_atlas PRIVATE
 # pixels as PPM. Manual eyeball check, not a CTest target.
 add_executable(atlas_dump atlas_dump.cpp)
 target_link_libraries(atlas_dump PRIVATE matrixrain_core)
+
+# Frame-cost benchmark at given settings (manual tool, not a CTest target): bench_frame <font> [layers] [font] ...
+add_executable(bench_frame bench_frame.cpp)
+target_link_libraries(bench_frame PRIVATE matrixrain_core)

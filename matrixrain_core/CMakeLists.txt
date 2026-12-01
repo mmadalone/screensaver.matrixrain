@@ -6,6 +6,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(matrixrain_core LANGUAGES CXX VERSION 0.1.0)
 
+# Optimised by default, as Kodi's own binary add-ons are built (an unset build type compiles without -O).
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
