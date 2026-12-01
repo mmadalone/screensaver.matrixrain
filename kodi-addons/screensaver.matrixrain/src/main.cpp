@@ -91,8 +91,9 @@ void main() {
 
 namespace matrix_kodi {
 
-class CMatrixRainScreensaver : public kodi::addon::CAddonBase,
-                               public kodi::addon::CInstanceScreensaver {
+// ATTR_DLL_LOCAL as on Kodi's own addon classes (kodi/addon-instance/Screensaver.h): the class is not exported.
+class ATTR_DLL_LOCAL CMatrixRainScreensaver : public kodi::addon::CAddonBase,
+                                              public kodi::addon::CInstanceScreensaver {
 public:
     CMatrixRainScreensaver();
     ~CMatrixRainScreensaver() override;

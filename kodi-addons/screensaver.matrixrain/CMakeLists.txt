@@ -36,11 +36,9 @@ add_library(${PROJECT_NAME} MODULE
     src/KodiConfigSource.cpp
 )
 
-target_include_directories(${PROJECT_NAME}
-    PRIVATE
-        ${KODI_INCLUDE_DIR}
-        src
-)
+# Kodi's dev-kit headers are third-party: SYSTEM keeps their warnings out of ours.
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${KODI_INCLUDE_DIR})
+target_include_directories(${PROJECT_NAME} PRIVATE src)
 
 target_compile_definitions(${PROJECT_NAME}
     PRIVATE

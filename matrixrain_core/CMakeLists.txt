@@ -49,7 +49,7 @@ target_include_directories(matrixrain_core
 target_link_libraries(matrixrain_core PRIVATE Freetype::Freetype)
 
 # Tests are off by default — flip on with -Dmatrixrain_core_BUILD_TESTS=ON.
-option(matrixrain_core_BUILD_TESTS "Build matrixrain_core GoogleTest tests" OFF)
+option(matrixrain_core_BUILD_TESTS "Build the matrixrain_core tests (CTest)" OFF)
 
 if(matrixrain_core_BUILD_TESTS)
     enable_testing()

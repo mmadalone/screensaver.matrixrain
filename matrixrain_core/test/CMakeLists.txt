@@ -1,10 +1,20 @@
-# Copyright (c) 2026 madalone. matrixrain_core test suite — standalone smoke runner
-# and Phase 2 visual gate harness.
+# Copyright (c) 2026 madalone. matrixrain_core tests: the smoke runner, one CTest executable per area, and the
+# atlas pixel dump (manual visual check, not a CTest target).
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 add_executable(matrixrain_core_smoke smoke_main.cpp)
 target_link_libraries(matrixrain_core_smoke PRIVATE matrixrain_core)
 add_test(NAME matrixrain_core_smoke COMMAND matrixrain_core_smoke)
+
+# matrixrain_add_test(<area> <sources...>): an executable test_<area> from the sources plus the shared runner.
+function(matrixrain_add_test area)
+    add_executable(test_${area} TestMain.cpp ${ARGN})
+    target_link_libraries(test_${area} PRIVATE matrixrain_core)
+    target_include_directories(test_${area} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME ${area} COMMAND test_${area})
+endfunction()
+
+matrixrain_add_test(streams test_streams.cpp)
 
 # Phase 2 visual gate: build a real atlas with FreeType + Noto CJK font, dump
 # pixels as PPM. Manual eyeball check, not a CTest target.
