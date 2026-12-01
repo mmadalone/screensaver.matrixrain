@@ -29,11 +29,17 @@ fi
 mkdir -p "$SS_DEST"
 # Resources from source tree (settings.xml, language, fonts, icon, fanart).
 rsync -a --delete-excluded \
-      --exclude='build/' --exclude='*.in' --exclude='src/' --exclude='CMakeLists.txt' \
+      --exclude='build/' --exclude='*.in' --exclude='src/' --exclude='tools/' --exclude='CMakeLists.txt' \
       "$ADDONS_SRC/screensaver.matrixrain/" "$SS_DEST/"
-# addon.xml + .so from CMake build dir.
+# addon.xml + the .so it names (library_linux) from the CMake build dir. Only that one: the build dir can still hold
+# the library of an older version, and rsync above has removed the old one from the destination.
+LIBRARY="$(sed -n 's/.*library_linux="\([^"]*\)".*/\1/p' "$BUILD_DIR/addon.xml")"
+if [[ -z "$LIBRARY" || ! -f "$BUILD_DIR/$LIBRARY" ]]; then
+    echo "ERROR: $BUILD_DIR/addon.xml names no built library (got '$LIBRARY'). Rebuild." >&2
+    exit 1
+fi
 cp "$BUILD_DIR/addon.xml" "$SS_DEST/addon.xml"
-cp "$BUILD_DIR"/screensaver.matrixrain.so* "$SS_DEST/"
+cp "$BUILD_DIR/$LIBRARY" "$SS_DEST/"
 
 # ---------- nudge Kodi ----------
 # kodi-send is not packaged on Debian trixie; fall back to suggesting a
@@ -47,7 +53,6 @@ if command -v kodi-send &> /dev/null; then
     echo "Sent: UpdateLocalAddons"
     echo "Note: binary .so changes still need a full Kodi restart."
 else
-    echo "kodi-send not found. To pick up changes:"
-    echo "  systemctl --user restart kodi"
-    echo "  # OR: stop Kodi from the UI and relaunch."
+    echo "kodi-send not found. To pick up changes (Kodi runs as the system service 'kodi' on madteevee):"
+    echo "  sudo systemctl restart kodi"
 fi

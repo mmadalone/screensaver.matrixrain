@@ -3,9 +3,12 @@
 GPU-accelerated matrix-rain screensaver for Kodi 21 (Omega) on Raspberry Pi 5,
 ported from the UCR3 (Unfolded Circle Remote 3) firmware's Qt-based engine.
 
-**Status (2026-05-23):** Phase 1 + 2 + 3 closed. Production-ready as a normal
-Kodi screensaver. Phase 4 (mid-session DPAD control via JSON-RPC bridge) dropped
-as architecturally infeasible — see [PLAN.md](PLAN.md) Appendix G.
+**Status (2026-12-01):** version 1.1.0, installed on madteevee. The engine is caught
+up with the remote's v1.6.6 (every column rains, Rain layers hide what is behind
+them, edge-to-edge screen wipe with Wipe speed, glitch trails spare messages, one
+tick rule, Stream spawn), plus Random bursts and a settings clean-up — see
+[PLAN.md](PLAN.md) Appendix H. Mid-session DPAD control stays impossible (a Kodi
+screensaver ends on any input; Appendix G).
 
 ---
 
@@ -18,17 +21,24 @@ customization. Dismisses on any input like every other Kodi screensaver.
 **Features**
 
 - 9 color modes — `green`, `blue`, `red`, `amber`, `white`, `purple`, `rainbow`,
-  `rainbow gradient`, `neon`.
-- 4 charsets — `katakana` (classic Matrix), `cjk`, `ascii`, `binary`.
-- 8 movement directions (down/up/left/right + 4 diagonals) plus gravity
-  auto-rotate.
-- 3-plane depth parallax with per-stream depth tinting.
+  `rainbow gradient`, `neon` — plus `custom` (Kodi's colour picker).
+- 4 charsets — `katakana` (classic Matrix, all 46 kana), `ascii`, `binary`, `digits`.
+- 8 movement directions (down/up/left/right + 4 diagonals) plus Auto-rotate
+  (gravity), turning on its own clock.
+- Every column (or row) rains over time, also at low density.
+- Color layers (per-stream depth tint) and 3 Rain layers (far / mid / near) in
+  which the lit characters of a nearer layer hide the ones behind them.
 - Glow / fade / trail length / glyph spacing / font size sliders.
-- Glitch engine: flash, stutter, reverse-trail, random-color, directional
-  glitches.
-- Chaos bursts: scramble, freeze, square burst, ripple, wipe, scatter.
+- Glitch engine: flash, stutter, reverse, random-color, directional trails (8
+  direction switches); glitch trails never scramble message letters.
+- Chaos events: surge, scramble, freeze, square burst, ripple, edge-to-edge screen
+  wipe with its own speed, scatter.
+- Random bursts: the remote's tap effects (scatter burst, flash shockwave,
+  character scramble, stream spawn, show message, square burst, ripple, screen
+  wipe) played by themselves at random spots.
 - Message + subliminal text injection with configurable timing and direction.
-- Per-mode atlas caching to `~/.kodi/userdata/addon_data/screensaver.matrixrain/atlas_cache/`.
+- Per-mode atlas cache in `~/.kodi/userdata/addon_data/screensaver.matrixrain/atlas_cache/`,
+  kept under 256 MB.
 
 ---
 
@@ -38,22 +48,26 @@ customization. Dismisses on any input like every other Kodi screensaver.
 matrix_screensaver/
 ├── matrixrain_core/                # Qt-free C++17 static lib (engine).
 │   ├── include/matrixrain/         #   public headers
-│   └── src/                        #   RainSimulation, GlyphAtlas, AtlasBuilder,
-│                                   #   LayerPipeline, SingleLayerRenderer,
-│                                   #   GlitchEngine, MessageEngine, GravityDirection,
-│                                   #   Palette, Charsets, Vertex
+│   ├── src/                        #   RainSimulation, GlyphAtlas, AtlasBuilder,
+│   │                               #   LayerPipeline, LayerOcclusion, SingleLayerRenderer,
+│   │                               #   GlitchEngine, MessageEngine, GravityDirection,
+│   │                               #   BurstDirector, Palette, Charsets, Vertex
+│   │                               #   (StepClock is header-only)
+│   └── test/                       #   CTest suite (no dependencies) + bench_frame
 ├── kodi-addons/
 │   └── screensaver.matrixrain/     # Kodi binary screensaver addon.
 │       ├── src/main.cpp            #   GLES 2.0 wrapper + lifecycle
-│       ├── src/KodiConfigSource.*  #   settings -> IConfigSource adapter
+│       ├── src/KodiConfigSource.*  #   settings table -> IConfigSource adapter
+│       ├── tools/settings_check.py #   settings.xml == the table == strings.po (ctest)
 │       ├── resources/settings.xml  #   Kodi-side settings schema (UI)
 │       ├── resources/fonts/        #   FreeType-loaded glyph fonts
 │       └── resources/language/.../ #   strings.po (UI labels)
 ├── scripts/deploy-kodi.sh          # On-device installer (rsync to ~/.kodi).
 ├── PLAN.md                         # Full architectural log + decision history.
-└── UC-Remote-UI/                   # Reference checkout of the upstream UCR3
-                                    # firmware fork (read-only — source of the
-                                    # carved-out engine).
+├── UC-Remote-UI/                   # Reference checkout of the remote-ui fork at
+│                                   # v1.4.43 (+ tag v1.6.5), read-only, not in git.
+└── UC-Remote-UI-v1.6.6-wip/        # Copy of the remote's v1.6.6 tree (read-only,
+                                    # not in git): the source of the 1.1.0 port.
 ```
 
 Originally a three-addon split (PLAN.md decision #10), reduced to a single
@@ -70,21 +84,27 @@ repo, not modified by this project) is the reference impl — see
 
 ## Build
 
-Prerequisites (Debian trixie / aarch64):
-
-```
-sudo apt install build-essential cmake ninja-build libfreetype-dev kodi-addon-dev
-```
+Prerequisites (Debian trixie / aarch64): `build-essential cmake ninja-build
+libfreetype-dev`, and Kodi 21.3's dev-kit headers from a source clone at
+`~/xbmc` (`KODI_INCLUDE_DIR`; `kodi-addon-dev` is not packaged for trixie).
 
 ```bash
 cd kodi-addons/screensaver.matrixrain
-cmake -B build -G Ninja .
+cmake -B build -G Ninja .          # Release by default
 cmake --build build
+ctest --test-dir build             # settings.xml / code / strings check
 ```
 
-Produces `build/screensaver.matrixrain.so.1.0.0` (~1.2 MB) and `build/addon.xml`
-with `@PROJECT_VERSION@` / `@SCREENSAVER_INSTANCE_VERSION@` substituted by the
-`kodi-addon-dev` CMake macros.
+Produces `build/screensaver.matrixrain.so.1.1.0` (~390 KB) and `build/addon.xml`.
+
+Engine tests (CTest, no third-party test library):
+
+```bash
+cmake -S matrixrain_core -B matrixrain_core/build -G Ninja -Dmatrixrain_core_BUILD_TESTS=ON
+cmake --build matrixrain_core/build && ctest --test-dir matrixrain_core/build
+# per-frame CPU cost at given settings (manual tool):
+matrixrain_core/build/test/bench_frame kodi-addons/screensaver.matrixrain/resources/fonts/NotoSansMonoCJKjp.otf
+```
 
 ---
 
@@ -97,7 +117,8 @@ On the target Kodi machine (madteevee):
 sudo systemctl restart kodi
 ```
 
-The script rsyncs the addon to `~/.kodi/addons/screensaver.matrixrain/`. A full
+The script rsyncs the addon to `~/.kodi/addons/screensaver.matrixrain/` (only the
+library `addon.xml` names). A full
 Kodi restart is required so its dynamic linker re-mmaps the new .so (Linux
 `dlclose`/`dlopen` of the same path during a running Kodi process can return the
 cached image rather than reading from disk).
@@ -109,21 +130,24 @@ settings live under that addon's *Settings* dialog.
 
 ## Settings reference
 
-Five top-level categories visible in the Kodi UI (`Settings → Player →
-Screensaver → Matrix Rain → Settings`):
+Six top-level categories visible in the Kodi UI (`Settings → Player →
+Screensaver → Matrix Rain → Settings`); rows whose switch is off are hidden:
 
 | Category | Notable settings |
 |---|---|
-| **General → Palette** | Color mode, custom color (hex). |
-| **General → Motion** | Speed, density, trail length, direction (8 + gravity), glow, glow fade, depth glow, invert trail. |
-| **General → Gravity** | Gravity mode, auto-rotate speed, auto-rotate bend. |
-| **Glyphs** | Charset, font size, fade rate, **glyph spacing** (new, 30–100). |
-| **Effects → Glitch core** | Glitch on/off, rate, flash/stutter/reverse/random-color, directional glitch settings. |
-| **Effects → Chaos** | Chaos frequency / intensity / surge / scramble / freeze / square-burst / ripple / wipe / scatter. |
-| **Effects → Depth** | Depth enabled, intensity, overlay. |
-| **Effects → Layers** | Multi-layer mode (3 planes: far / mid / near). |
-| **Messages** | Messages enabled, list (CSV), interval, random, direction, flash, pulse. |
-| **Messages → Subliminal** | Subliminal injection settings. |
+| **General → Palette** | Color mode; custom colour (colour picker, shown for mode Custom). |
+| **General → Motion** | Speed, density, trail length, direction (8), glow, glow fade, depth glow, invert trail. |
+| **General → Gravity** | Auto-rotate, rotation speed, trail bend. |
+| **Glyphs** | Charset, font size, fade rate, glyph spacing (30–100). |
+| **Effects → Glitch** | Glitch on/off, rate, flash/stutter/reverse/random-color, direction trails (rate, 8 direction switches, fade, speed, length). |
+| **Effects → Chaos** | Frequency, intensity, surge, scramble, freeze, square burst (+ size), ripple, screen wipe (+ Wipe speed 50–600 %), scatter (+ rate, length). |
+| **Effects → Color layers / Rain layers** | Color layers on, intensity, overlay; Rain layers on. |
+| **Random bursts** | On/off, interval (5–300 s), randomize + chance; per effect on/off with its sizes (scatter count/length, spawn count/length, square size, wipe speed). |
+| **Messages** | Messages enabled, list (CSV), interval (5–120 s), random, direction, flash, pulse. |
+| **Messages → Subliminal** | Subliminal on, interval (1–30 s), duration (2–40 ticks), stream/overlay/flash. |
+
+Every slider stops where the engine does (`tools/settings_check.py` keeps
+settings.xml, the code's settings table and strings.po in step).
 
 ### Notes on knobs that interact
 
@@ -133,12 +157,17 @@ Screensaver → Matrix Rain → Settings`):
   toward 95+. Default `fadeRate=88` shows ~10 cells.
 
 - **Glyph spacing.** Lower values pack columns closer together. Default 65;
-  UCR3's original 85 looks sparse on 1920×1080. The setting only takes effect on
-  next screensaver Start (settings only re-read at Start in this addon model).
+  the remote's fixed 85 looks sparse on 1920×1080. Settings are read at each
+  screensaver Start. Up to 1.0.0 a start that loaded the cached glyph images
+  ignored the spacing (a grid about half as fine); since 1.1.0 every start uses it.
 
 - **Atlas size cap.** RPi5 V3D reports `GL_MAX_TEXTURE_SIZE=4096`. For rainbow /
-  neon at large font sizes the engine will automatically reduce brightness
-  levels (and as last resort glyph cell size) so the atlas fits.
+  neon at large font sizes the engine reduces brightness levels, and as a last
+  resort the cell size; the glyphs are then drawn smaller too, inside their cells.
+
+- **Speed.** One step every 25–300 ms (`50 ms / speed`); the add-on's clock runs
+  several steps in a frame when needed, so the top speeds really are faster than
+  the display's frame rate.
 
 ---
 
@@ -173,7 +202,12 @@ ruled out).
 - Original Phase 1/2 execution log: PLAN.md Appendix E.
 - Phase 3 initial execution + the bug list it left open: PLAN.md Appendix F.
 - 2026-05-23 closeout session (the fix log + Phase 4 verdict): PLAN.md Appendix G.
-- Reference impl (read-only): `UC-Remote-UI/src/ui/matrixrain*`.
+- 2026-12-01 v1.1.0 (remote v1.6.6 catch-up, Random bursts, settings): PLAN.md Appendix H.
+- Feature reference of the remote's rain (behaviour a port must match):
+  `matrix-screensaver-feature-reference.md`; the 1.0.0-vs-remote comparison:
+  `port_vs_uc_core.md`.
+- Reference impl (read-only): `UC-Remote-UI-v1.6.6-wip/src/ui/matrixrain*` (v1.6.6),
+  `UC-Remote-UI/` (v1.4.43 baseline, git history to v1.6.5).
 - Kodi 21 SDK reference, screensaver lifecycle: PLAN.md Appendix A.
 - UCR3 carve-out audit: PLAN.md Appendix B.
 
@@ -182,4 +216,6 @@ ruled out).
 ## License
 
 GPL-2.0-or-later for the Kodi addon (matches Kodi); GPL-3.0-or-later for the
-engine core (matches the upstream UCR3 firmware it was carved out of).
+engine core (matches the upstream UCR3 firmware it was carved out of). The bundled
+font is a subset of Noto Sans Mono CJK JP under the SIL Open Font License
+(`resources/fonts/NotoSansMonoCJKjp-LICENSE.txt`).

@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 cmake_minimum_required(VERSION 3.16)
-project(screensaver.matrixrain VERSION 1.0.0 LANGUAGES CXX)
+project(screensaver.matrixrain VERSION 1.1.0 LANGUAGES CXX)
 
 # Optimised by default, as Kodi's own binary add-ons are built (an unset build type compiles without -O).
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)

@@ -1617,4 +1617,84 @@ script's git history.
 
 End of Appendix G.
 
+---
+
+# Appendix H — v1.1.0: catch-up with the remote's v1.6.6, Random bursts, settings (2026-12-01)
+
+## Inputs and decisions
+
+Inputs: `port_vs_uc_core.md` (1.0.0 against the remote), `matrix-screensaver-feature-reference.md` (the remote's
+rain, v1.6.6), `check_findings.md`; remote source `UC-Remote-UI-v1.6.6-wip/` (v1.6.5 + uncommitted v1.6.6) with the
+per-commit history in `UC-Remote-UI/` (tag v1.6.5 fetched); Kodi 21.3 source at `~/xbmc`.
+
+Owner decisions: port **all** engine fixes including the timing ones; the tap effects **fire by themselves**
+("Random bursts"); **no clock** overlay; all four settings clean-ups; custom colour with **Kodi's colour picker**.
+
+## What changed (one git commit per step; tag `v1.0.0` = the May build)
+
+| Commit | Step |
+| --- | --- |
+| `a993699` | 0: git, CTest harness (no third-party library; the core builds without exceptions/RTTI), MockAtlas, `ATTR_DLL_LOCAL`, Kodi headers as SYSTEM |
+| `4c08343` | 1: `rainTickIntervalMs` (25–300 ms), `gravityLerpRateForBend`, StreamState defaults, double golden ratio (remote v1.6.6) |
+| `302538c` | 2: every column/row rains (remote `98a8597`); the port's own even start spread removed (dead with the lane walk) |
+| `5c47913` | 3: Stream spawn has its own pool of 15 (remote v1.6.6; it never started a stream before) |
+| `d2a059a` | 4: Rain layers follow the primary rain's direction; Direction set in gravity mode is the one it comes back to (remote v1.6.6) |
+| `71754fd` | 5: screen wipe edge to edge, Wipe speed per streak, glitch trails spare message letters (remote `0c5e354`, `84bde8b`, `7c005e6`) |
+| `dc3ec91` | 6: atlas cache (port-only code): shared `layout()`; a disk hit takes only pixels after an exact header match (format v2); font fingerprint in the key; per-atlas memory key; texture clamp rasterises smaller glyphs; LRU pruning to 256 MB |
+| `8d1a788` | Release build by default (1.0.0 was built without -O); `bench_frame` tool |
+| `4ff9682` | 7: Rain-layer occlusion (remote `641f5c6`): LayerOcclusion, ink metrics, trailLook, drawn/hidden stats |
+| `e1d0272` | 8: BurstDirector (the remote's tap dispatcher) + BurstScheduler |
+| `e91d9ba` | 9–10: StepClock (fixed-step, up to 4 steps/frame, Auto-rotate on its own 50 ms clock), Random bursts wired, settings table, ranges, custom colour, digits, 8 direction switches, Wipe speed, `tools/settings_check.py` |
+| `08893b0` | 11: font subset with all 46 katakana (Debian fonts-noto-cjk, fontTools), OFL text |
+| (release) | 12: 1.1.0, `<news>`, deploy script copies only the named library and not `tools/`, README, this appendix |
+
+## Found on the way (not in the November docs)
+
+- **Cache lost Glyph spacing.** `.atlas` files kept neither the cell step nor the font size; a hit rebuilt the step
+  as 0.85 × cell height. At the owner's settings (font 28, spacing 64, 1080p) every cached start drew a 56 × 31 grid
+  instead of 112 × 63; only the first start after a settings change was right. Fixed in step 6.
+- **Cache grew without limit**: 40 files, 918 MB on the box. Pruned at Start since 1.1.0.
+- **One process-wide in-memory cache key** could let one atlas stand for another's content. Now per atlas.
+- **Texture clamp** shrank the cells but rasterised full-size glyphs (spill-over). Fixed.
+- **1.0.0 was compiled without optimisation**: 2.07 ms → 0.48 ms mean CPU per frame at the owner's settings.
+- **ヲ and ン were blank** (font subset ended at U+30EF); confirmed by a test that fails on the old font.
+- **Five log errors per start**: tap settings read but not declared. Gone (declared, used by Random bursts).
+- **Glyph spacing read as a boolean** in `SetSetting`. Gone with the settings table.
+
+## Port notes (deviations from the remote, on purpose)
+
+- The remote's hand-built occlusion scene tests are replaced by an independent recomputation of the hiding rule on
+  live frames (`layerOcclusionFrameIsOffFrameMinusHidden`) and a mask-consistency check with Color layers and
+  glitches on; the remote's unit-level occlusion tests are ported as they are.
+- Ink boxes use the raster font size (smaller under the texture clamp) and never exceed the cell.
+- Random bursts are timed in milliseconds of rain time (5–300 s, ±1/8 jitter) and pick a spot away from the edges;
+  which effects play follows the remote's dispatcher exactly (Randomize draws from the primary rain's generator).
+- Kodi-tuned defaults kept (font 28, trail 25, spacing 65, Trail bend 30, glitch off); new settings take the remote's
+  defaults; Random bursts are off by default.
+
+## Verification
+
+- Engine: 10 CTest executables, 0 failures (lanes, tap streams, gravity, wipe, atlas, occlusion, bursts, timing,
+  streams, smoke), most ported from the remote's `test_matrixrain.cpp`; several checked against the old code first
+  (lanes 5 of 7 fail on 1.0.0; the font test fails on glyphs 44–45 with the old font).
+- Add-on: `settings_check` (86 settings == table == strings.po). Clean-tree builds of engine and add-on: 0 warnings
+  with `-Wall -Wextra -Wpedantic -Wshadow`.
+- CPU per frame on the Pi (`bench_frame`, Rain + Color layers, 1080p, font 28, spacing 64, density 100): 0.60 ms
+  mean with occlusion.
+- On the box (2026-12-01, after `scripts/deploy-kodi.sh` and `sudo systemctl restart kodi`): Kodi lists
+  `screensaver.matrixrain v1.1.0 installed`; at the first idle start the 40 old cache files (917 MB, format 1) were
+  pruned, the three layer atlases built in 95 ms (font 28, 1920x1080, Rain + Color layers), `Start ok`, and the first
+  frame logged drawn/hidden counts per layer. No add-on errors in the log (1.0.0 logged five per start). The owner's
+  saved settings were kept. Cache after the start: 3 files, 25 MB. Rollback: `git checkout v1.0.0`, build, deploy
+  (a copy of the installed 1.0.0 was also kept in the session scratchpad).
+
+## Open / possible follow-ups
+
+- `resources/fonts/BrailleFont.ttf` is shipped but used by nothing (copied from the remote in May).
+- Column density stays 0–100 % (the remote allows up to 500 %).
+- Leftover `kodiChanSpeed` / `kodiMuteChaos` / `kodiVolDensity` / `glitchDirMask` values in the owner's settings
+  file are ignored by Kodi and harmless.
+
+End of Appendix H.
+
 End of plan.
