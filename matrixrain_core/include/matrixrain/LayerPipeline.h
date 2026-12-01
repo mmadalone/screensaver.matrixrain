@@ -41,7 +41,8 @@ struct BuildTimings {
     int64_t remapMs{0};
     int64_t syncMs{0};
     int64_t totalMs{0};
-    bool    cacheHit{false};
+    bool    cacheHit{false};             // the pipeline already held these atlases (nothing was built)
+    bool    layerCacheHit[3]{false, false, false};  // per layer: AtlasBuilder memory or disk cache hit
 };
 
 class LayerPipeline {

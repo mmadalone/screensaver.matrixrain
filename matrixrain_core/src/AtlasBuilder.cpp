@@ -7,9 +7,12 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace matrixrain {
 
@@ -79,11 +82,9 @@ int64_t msSince(std::chrono::steady_clock::time_point t0) {
 
 }  // namespace
 
-std::string AtlasBuilder::s_lastKey;
-
-std::string AtlasBuilder::cacheKey(const AtlasInputs& inputs) {
+std::string AtlasBuilder::cacheKey(const AtlasInputs& inputs, uint64_t fontFingerprint) {
     std::string canonical;
-    canonical.reserve(64);
+    canonical.reserve(96);
     canonical += colorHex(inputs.color);
     canonical += '|';
     canonical += inputs.colorMode;
@@ -96,7 +97,12 @@ std::string AtlasBuilder::cacheKey(const AtlasInputs& inputs) {
     canonical += '|';
     canonical += inputs.depthEnabled ? "1" : "0";
     canonical += '|';
-    canonical += std::to_string(inputs.glyphSpacingPct);  // affects charStepW persisted in atlas metadata
+    canonical += std::to_string(inputs.glyphSpacingPct);  // affects charStepW
+    // 1.1.0: the font file (a new font must not reuse images rasterised from the old one) and the cache format, so
+    // a 1.0.0 file is never even looked up under a current key.
+    canonical += "|font:";
+    canonical += toHex16(fontFingerprint);
+    canonical += "|fmt2";
     return toHex16(fnv1a64(canonical));
 }
 
@@ -105,35 +111,32 @@ AtlasBuildResult AtlasBuilder::buildSingle(GlyphAtlas& outAtlas, const AtlasInpu
     AtlasBuildResult r;
     const auto t0 = std::chrono::steady_clock::now();
 
-    const std::string key = cacheKey(inputs);
+    const std::string key = cacheKey(inputs, outAtlas.fontFingerprint(inputs.charset));
     r.cacheKeyMs = msSince(t0);
 
-    // 1) In-memory cache hit -- caller's outAtlas already holds the matching state.
-    if (key == s_lastKey && outAtlas.isBuilt()) {
+    // 1) In-memory hit -- this atlas already holds the content for this key (the key is kept per atlas: up to 1.0.0
+    //    one process-wide slot could let one atlas stand for another's content).
+    if (outAtlas.isBuilt() && outAtlas.builtKey() == key && !outAtlas.image().empty()) {
         r.cacheHit = true;
         r.totalMs = msSince(t0);
         return r;
     }
 
-    // 2) Disk cache hit -- restore atlas from .atlas file at <cacheDir>/<key>.atlas.
+    // 2) Disk hit -- the metrics from the same layout as a fresh build (GPU texture-size clamp included), the pixels
+    //    from <cacheDir>/<key>.atlas when its header matches that layout exactly.
     if (!cacheDir.empty()) {
         const std::string path = joinCachePath(cacheDir, key);
-        if (outAtlas.loadFromFile(path)) {
-            // Reject caches that exceed the current GPU's texture limit. Older
-            // caches built without the maxTextureSize clamp (or built on a
-            // different GPU) would silently upload-fail.
-            const auto v = outAtlas.view();
-            const bool fits = (inputs.maxTextureSize <= 0) ||
-                              (v.atlasW <= inputs.maxTextureSize &&
-                               v.atlasH <= inputs.maxTextureSize);
-            if (fits) {
-                s_lastKey = key;
-                r.cacheHit = true;
-                r.totalMs = msSince(t0);
-                return r;
-            }
-            // Else: fall through to a fresh build that will write back a
-            // smaller atlas at the same cache path.
+        outAtlas.buildMetricsOnly(inputs.color, inputs.colorMode, inputs.fontSize, inputs.charset, inputs.fadeRate,
+                                  inputs.depthEnabled, inputs.depthIntensity, inputs.maxTextureSize,
+                                  inputs.glyphSpacingPct);
+        if (outAtlas.isBuilt() && outAtlas.loadFromFile(path)) {
+            // Most recently used first when the cache is pruned
+            std::error_code ec;
+            std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);
+            outAtlas.setBuiltKey(key);
+            r.cacheHit = true;
+            r.totalMs = msSince(t0);
+            return r;
         }
     }
 
@@ -144,14 +147,69 @@ AtlasBuildResult AtlasBuilder::buildSingle(GlyphAtlas& outAtlas, const AtlasInpu
                    inputs.maxTextureSize, inputs.glyphSpacingPct);
     r.rasterMs = msSince(tBuildStart);
 
-    if (!cacheDir.empty() && outAtlas.isBuilt()) {
-        const std::string path = joinCachePath(cacheDir, key);
-        outAtlas.saveToFile(path);  // best-effort; failure isn't fatal
+    if (outAtlas.isBuilt() && !outAtlas.image().empty()) {
+        outAtlas.setBuiltKey(key);
+        if (!cacheDir.empty()) {
+            const std::string path = joinCachePath(cacheDir, key);
+            outAtlas.saveToFile(path);  // best-effort; failure isn't fatal
+        }
     }
-    s_lastKey = key;
     r.cacheHit = false;
     r.totalMs = msSince(t0);
     return r;
+}
+
+CachePruneResult AtlasBuilder::pruneCacheDir(std::string_view cacheDir, uint64_t maxBytes) {
+    namespace fs = std::filesystem;
+    CachePruneResult res;
+    if (cacheDir.empty()) return res;
+
+    struct Entry {
+        fs::path            path;
+        uint64_t            bytes;
+        fs::file_time_type  mtime;
+    };
+    std::vector<Entry> current;
+    std::error_code ec;
+    fs::directory_iterator it(fs::path(std::string(cacheDir)), ec);
+    if (ec) return res;
+    for (; it != fs::directory_iterator(); it.increment(ec)) {
+        if (ec) break;
+        const fs::path& p = it->path();
+        const bool atlasFile = p.extension() == ".atlas";
+        const bool staleTmp  = p.extension() == ".tmp";  // left by a write that never finished
+        if (!atlasFile && !staleTmp) continue;
+        std::error_code e2;
+        if (!it->is_regular_file(e2) || e2) continue;
+        const uint64_t bytes = static_cast<uint64_t>(it->file_size(e2));
+        if (e2) continue;
+        if (staleTmp || !GlyphAtlas::isCurrentCacheFile(p.string())) {
+            // an older format (1.0.0 files cannot be used any more) or a leftover temporary file
+            if (fs::remove(p, e2)) {
+                ++res.removedFiles;
+                res.removedBytes += bytes;
+            }
+            continue;
+        }
+        const auto mtime = it->last_write_time(e2);
+        if (e2) continue;
+        current.push_back({p, bytes, mtime});
+        res.keptBytes += bytes;
+    }
+
+    // Oldest first out, until the rest fits
+    std::sort(current.begin(), current.end(),
+              [](const Entry& a, const Entry& b) { return a.mtime < b.mtime; });
+    for (const Entry& e : current) {
+        if (res.keptBytes <= maxBytes) break;
+        std::error_code e2;
+        if (fs::remove(e.path, e2)) {
+            ++res.removedFiles;
+            res.removedBytes += e.bytes;
+            res.keptBytes -= e.bytes;
+        }
+    }
+    return res;
 }
 
 }  // namespace matrixrain

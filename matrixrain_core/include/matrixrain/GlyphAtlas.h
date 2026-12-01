@@ -14,6 +14,7 @@
 
 #include "matrixrain/Types.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -61,13 +62,28 @@ class GlyphAtlas {
     // valid; pointer stability is guaranteed -- only element values change).
     void remapUVs(int yPixelOffset, int combinedW, int combinedH);
 
-    // Disk cache I/O. Format: 64-byte fixed header + brightnessMap[] + glyphUVs[]
-    // + pixels[]. Magic = "MRAT", version = 1. See PLAN.md §9 for the byte-level
-    // spec. saveToFile produces a self-describing file; loadFromFile populates
-    // ALL state directly without invoking FreeType. Returns false on any header
-    // mismatch / size disagreement / I/O failure -- caller falls back to build().
+    // Disk cache I/O. Format version 2: a fixed header (magic "MRAT", version, atlas and cell sizes, glyph count,
+    // brightness levels, colour variants, depth and message offsets) + pixels[]. saveToFile writes through a
+    // temporary file. loadFromFile needs the metrics laid out first (buildMetricsOnly with the same inputs) and
+    // takes only the pixels, after checking that the header matches that layout exactly; false on any mismatch or
+    // I/O failure -- the caller falls back to build().
     bool saveToFile(const std::string& path) const;
     bool loadFromFile(const std::string& path);
+    // True if the file at `path` is a cache file of the current format (for pruning old ones).
+    static bool isCurrentCacheFile(const std::string& path);
+
+    // FNV-1a 64 of the bytes of the font file the given charset is drawn with (0 if no font is loaded); part of
+    // the disk-cache key.
+    uint64_t fontFingerprint(std::string_view charset) const;
+
+    // The AtlasBuilder cache key of the content this atlas holds ("" after any build/layout until the builder sets
+    // it). Per atlas, so one atlas' key can never stand for another's content.
+    const std::string& builtKey() const noexcept { return m_builtKey; }
+    void setBuiltKey(std::string key) { m_builtKey = std::move(key); }
+
+    // The font size the glyphs are rasterised at: the requested size, or less when the GPU texture-size clamp
+    // shrank the cells.
+    int rasterFontSize() const noexcept { return m_rasterFontSize; }
 
     // Read-only POD view -- preferred consumer interface for engine code.
     // Lifetime: pointers reference internal storage, valid through the next build()/
@@ -100,8 +116,13 @@ class GlyphAtlas {
     const std::vector<UVRect>& glyphUVs() const noexcept { return m_glyphUVs; }
 
  private:
+    bool layout(Color color, std::string_view colorMode, int fontSize, std::string_view charset, float fadeRate,
+                bool depthEnabled, int maxTextureSize, int glyphSpacingPct, std::vector<Color>* colorsOut);
+
     struct Impl;
     std::unique_ptr<Impl> m_impl;
+    std::string m_builtKey;
+    int m_rasterFontSize{0};
 
     Image m_image;
     std::vector<UVRect> m_glyphUVs;

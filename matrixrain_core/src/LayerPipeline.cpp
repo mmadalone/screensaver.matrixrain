@@ -75,7 +75,7 @@ void LayerPipeline::build(const AtlasInputs& inputs, BuildTimings& timingsOut,
         m_layers[i].isInteractive = interactive[i];
     }
 
-    const std::string layerKey = AtlasBuilder::cacheKey(inputs);
+    const std::string layerKey = AtlasBuilder::cacheKey(inputs, m_layers[1].atlas.fontFingerprint(inputs.charset));
     timingsOut.cacheKeyMs = msSince(t0);
 
     // Instance-scoped cache: same inputs + already-built mid layer => skip rebuild.
@@ -93,7 +93,8 @@ void LayerPipeline::build(const AtlasInputs& inputs, BuildTimings& timingsOut,
         const auto tBefore = std::chrono::steady_clock::now();
         AtlasInputs layerInputs = inputs;
         layerInputs.fontSize = std::max(8, static_cast<int>(inputs.fontSize * m_layers[i].fontScale + 0.5f));
-        AtlasBuilder::buildSingle(m_layers[i].atlas, layerInputs, cacheDir);
+        const AtlasBuildResult lr = AtlasBuilder::buildSingle(m_layers[i].atlas, layerInputs, cacheDir);
+        timingsOut.layerCacheHit[i] = lr.cacheHit;
         timingsOut.layerBuildMs[i] = msSince(tBefore);
     }
 

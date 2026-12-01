@@ -18,6 +18,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -74,6 +75,7 @@ Color hslToColor(float h, float s, float l) {
 struct GlyphAtlas::Impl {
     FT_Library library{nullptr};
     std::unordered_map<std::string, FT_Face> faces;  // alias -> face
+    std::unordered_map<std::string, uint64_t> fingerprints;  // alias -> FNV-1a 64 of the font file's bytes
 
     Impl() {
         if (FT_Init_FreeType(&library) != 0) {
@@ -86,6 +88,14 @@ struct GlyphAtlas::Impl {
             if (kv.second) FT_Done_Face(kv.second);
         }
         if (library) FT_Done_FreeType(library);
+    }
+
+    // The alias faceFor() picks, or "" when none is loaded.
+    std::string aliasFor(std::string_view charset) const {
+        const std::string preferred = (charset == "katakana" || charset == "cjk") ? "cjk" : "mono";
+        if (faces.count(preferred) != 0) return preferred;
+        const std::string fallback = (preferred == "cjk") ? "mono" : "cjk";
+        return (faces.count(fallback) != 0) ? fallback : std::string();
     }
 
     // Charset → font-alias mapping. CJK katakana goes to "cjk" face; everything
@@ -119,20 +129,54 @@ bool GlyphAtlas::loadFont(std::string_view alias, std::string_view fontPath) {
         m_impl->faces.erase(it);
     }
 
+    m_impl->fingerprints.erase(aliasStr);
+
     FT_Face face = nullptr;
     if (FT_New_Face(m_impl->library, pathStr.c_str(), 0, &face) != 0 || face == nullptr) {
         return false;
     }
     m_impl->faces.emplace(aliasStr, face);
+
+    // Fingerprint of the font file for the disk-cache key: a new font file (e.g. the 1.1.0 subset with all 46
+    // katakana) must not reuse character images rasterised from the old one. FNV-1a 64 over the bytes; the bundled
+    // font is ~25 KB, so this costs well under a millisecond.
+    uint64_t h = 0xcbf29ce484222325ULL;
+    std::ifstream in(pathStr, std::ios::binary);
+    char buf[4096];
+    while (in.read(buf, sizeof(buf)) || in.gcount() > 0) {
+        const std::streamsize n = in.gcount();
+        for (std::streamsize i = 0; i < n; ++i) {
+            h ^= static_cast<uint64_t>(static_cast<unsigned char>(buf[i]));
+            h *= 0x100000001b3ULL;
+        }
+        if (!in) break;
+    }
+    m_impl->fingerprints[aliasStr] = h;
     return true;
 }
 
-void GlyphAtlas::build(Color color, std::string_view colorMode,
-                       int fontSize, std::string_view charset, float fadeRate,
-                       bool depthEnabled, int depthIntensity,
-                       int maxTextureSize, int glyphSpacingPct) {
-    (void)depthIntensity;
-    const float effectiveGridStep = std::clamp(glyphSpacingPct, 20, 100) / 100.0f;
+uint64_t GlyphAtlas::fontFingerprint(std::string_view charset) const {
+    if (!m_impl) return 0;
+    const std::string alias = m_impl->aliasFor(charset);
+    auto it = m_impl->fingerprints.find(alias);
+    return (it != m_impl->fingerprints.end()) ? it->second : 0;
+}
+
+// Everything but the pixels: cell and step sizes, colour variants and brightness levels, the GPU texture-size
+// clamp, atlas dimensions, the UV table and the brightness map. build() rasters on top of it; buildMetricsOnly()
+// and the disk-cache hit (AtlasBuilder) use it alone, so a cache hit has exactly the metrics of a fresh build
+// (up to 1.0.0 the cache-hit path guessed the grid step from the cell height and ignored Glyph spacing).
+bool GlyphAtlas::layout(Color color, std::string_view colorMode, int fontSize, std::string_view charset,
+                        float fadeRate, bool depthEnabled, int maxTextureSize, int glyphSpacingPct,
+                        std::vector<Color>* colorsOut) {
+    m_builtKey.clear();
+    m_image = Image{};
+    m_atlasW = 0;
+    m_atlasH = 0;
+    m_glyphUVs.clear();
+    m_brightnessMap.clear();
+
+    const float effectiveGridStep = static_cast<float>(std::clamp(glyphSpacingPct, 20, 100)) / 100.0f;
 
     const std::u32string& chars = charsetString(charset);
     m_glyphCount = static_cast<int>(chars.size());
@@ -149,10 +193,11 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
     }
     m_glyphH = cellH;
     m_glyphW = cellH;  // square cells (mirrors UCR3 line 97)
+    m_rasterFontSize = fontSize;
 
-    m_charStepW = std::max(1, static_cast<int>(fontSize * effectiveGridStep));
+    m_charStepW = std::max(1, static_cast<int>(static_cast<float>(fontSize) * effectiveGridStep));
     m_charStepH = m_charStepW;
-    m_messageStepW = std::max(1, static_cast<int>(fontSize * MESSAGE_STEP_RATIO));
+    m_messageStepW = std::max(1, static_cast<int>(static_cast<float>(fontSize) * MESSAGE_STEP_RATIO));
 
     // Color variants. Algorithm and constants mirror UCR3 lines 109-154
     // byte-for-byte (same hue counts, same brightness counts, same neon table,
@@ -224,7 +269,7 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
     // Atlas dimension overflow guard (mirrors UCR3 lines 167-173).
     if (totalGlyphs <= 0 || m_glyphW <= 0 || m_glyphH <= 0
         || m_colorVariants <= 0 || m_brightnessLevels <= 0) {
-        return;
+        return false;
     }
 
     // GPU texture-size cap (RPi5 V3D reports GL_MAX_TEXTURE_SIZE=4096). For
@@ -241,8 +286,9 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
         if (maxBL < m_brightnessLevels) {
             m_brightnessLevels = maxBL;
         }
-        // If atlas is still too tall or too wide, shrink square glyph cells.
-        // Glyphs end up smaller than fontSize requested but at least render.
+        // If atlas is still too tall or too wide, shrink square glyph cells. The glyphs are rasterised at the same
+        // fraction of the font size (m_rasterFontSize), so they stay inside the smaller cells (up to 1.0.0 they were
+        // drawn at the full size and spilled into the neighbouring cells).
         int needH = m_colorVariants * m_brightnessLevels * m_glyphH;
         int needW = totalGlyphs * m_glyphW;
         if (needH > maxTextureSize || needW > maxTextureSize) {
@@ -250,6 +296,7 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
             const int maxByH = std::max(1, maxTextureSize / rows);
             const int maxByW = std::max(1, maxTextureSize / std::max(1, totalGlyphs));
             const int newCell = std::max(8, std::min({m_glyphH, maxByH, maxByW}));
+            m_rasterFontSize = std::max(1, fontSize * newCell / m_glyphH);
             m_glyphH = newCell;
             m_glyphW = newCell;
         }
@@ -257,13 +304,64 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
 
     const int rows = m_colorVariants * m_brightnessLevels;
     if (rows <= 0 || totalGlyphs > INT_MAX / m_glyphW || rows > INT_MAX / m_glyphH) {
+        return false;
+    }
+
+    m_atlasW = totalGlyphs * m_glyphW;
+    m_atlasH = rows * m_glyphH;
+
+    // UV table, laid out as `[g][cv][b]` flat array (mirrors UCR3 line 208); message glyphs follow the charset's.
+    m_glyphUVs.assign(static_cast<size_t>(totalGlyphs * m_brightnessLevels * m_colorVariants), UVRect{});
+    for (int cv = 0; cv < m_colorVariants; ++cv) {
+        for (int b = 0; b < m_brightnessLevels; ++b) {
+            const int row = cv * m_brightnessLevels + b;
+            for (int g = 0; g < totalGlyphs; ++g) {
+                const int uvIdx = g * m_brightnessLevels * m_colorVariants + cv * m_brightnessLevels + b;
+                m_glyphUVs[static_cast<size_t>(uvIdx)] = UVRect{
+                    static_cast<float>(g * m_glyphW) / static_cast<float>(m_atlasW),
+                    static_cast<float>(row * m_glyphH) / static_cast<float>(m_atlasH),
+                    static_cast<float>(m_glyphW) / static_cast<float>(m_atlasW),
+                    static_cast<float>(m_glyphH) / static_cast<float>(m_atlasH)
+                };
+            }
+        }
+    }
+
+    // Distance → brightness-level lookup (mirrors UCR3 lines 230-236).
+    m_brightnessMap.assign(BRIGHTNESS_MAP_SIZE, 0);
+    for (int d = 0; d < BRIGHTNESS_MAP_SIZE; ++d) {
+        const float brightness = std::pow(fadeRate, static_cast<float>(d));
+        const int level = std::clamp(
+            static_cast<int>((1.0f - brightness) * static_cast<float>(m_brightnessLevels - 1) + 0.5f),
+            0, m_brightnessLevels - 1);
+        m_brightnessMap[static_cast<size_t>(d)] = level;
+    }
+
+    if (colorsOut != nullptr) *colorsOut = std::move(colors);
+    return true;
+}
+
+void GlyphAtlas::build(Color color, std::string_view colorMode,
+                       int fontSize, std::string_view charset, float fadeRate,
+                       bool depthEnabled, int depthIntensity,
+                       int maxTextureSize, int glyphSpacingPct) {
+    (void)depthIntensity;
+    std::vector<Color> colors;
+    if (!layout(color, colorMode, fontSize, charset, fadeRate, depthEnabled, maxTextureSize, glyphSpacingPct,
+                &colors)) {
         return;
     }
 
-    const int atlasW = totalGlyphs * m_glyphW;
-    const int atlasH = rows * m_glyphH;
-    m_atlasW = atlasW;
-    m_atlasH = atlasH;
+    const std::u32string& chars = charsetString(charset);
+    const int msgGlyphCount = (charset != "ascii") ? static_cast<int>(CHARS_MESSAGE.size()) : 0;
+    const int atlasW = m_atlasW;
+    const int atlasH = m_atlasH;
+
+    FT_Face face = m_impl ? m_impl->faceFor(charset) : nullptr;
+    if (face != nullptr && m_rasterFontSize != fontSize) {
+        // the texture-size clamp shrank the cells: raster at the same fraction of the font size
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(m_rasterFontSize));
+    }
 
     // Allocate transparent canvas. Format = ARGB premul, BGRA byte order in
     // little-endian memory — same layout QImage::Format_ARGB32_Premultiplied
@@ -271,9 +369,6 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
     m_image.width = atlasW;
     m_image.height = atlasH;
     m_image.pixels.assign(static_cast<size_t>(atlasW) * static_cast<size_t>(atlasH) * 4, 0);
-
-    m_glyphUVs.assign(static_cast<size_t>(totalGlyphs * m_brightnessLevels * m_colorVariants),
-                      UVRect{});
 
     // Composite a single FreeType-rendered glyph (8-bit alpha) into the atlas
     // cell at (cellX, cellY). Visually centers the rendered bbox within the
@@ -310,10 +405,9 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
         }
     };
 
-    // Outer loops: color variant × brightness level. Inner: every glyph cell.
-    // UV table is laid out as `[g][cv][b]` flat array (mirrors UCR3 line 208).
+    // Outer loops: color variant × brightness level. Inner: every glyph cell (the UVs were set by layout()).
     for (int cv = 0; cv < m_colorVariants; ++cv) {
-        const Color base = colors[cv];
+        const Color base = colors[static_cast<size_t>(cv)];
         for (int b = 0; b < m_brightnessLevels; ++b) {
             const float br = std::pow(fadeRate, static_cast<float>(b));
             const Color penColor{
@@ -322,47 +416,17 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
                 static_cast<uint8_t>(std::clamp(static_cast<int>(base.b * br), 0, 255)),
                 255
             };
-            const int row = cv * m_brightnessLevels + b;
-
-            for (int g = 0; g < m_glyphCount; ++g) {
-                const int cellX = g * m_glyphW;
-                const int cellY = row * m_glyphH;
-                rasterCell(cellX, cellY, chars[static_cast<size_t>(g)], penColor);
-                const int uvIdx = g * m_brightnessLevels * m_colorVariants
-                                  + cv * m_brightnessLevels + b;
-                m_glyphUVs[static_cast<size_t>(uvIdx)] = UVRect{
-                    static_cast<float>(cellX) / atlasW,
-                    static_cast<float>(cellY) / atlasH,
-                    static_cast<float>(m_glyphW) / atlasW,
-                    static_cast<float>(m_glyphH) / atlasH
-                };
-            }
-
-            for (int g = 0; g < msgGlyphCount; ++g) {
-                const int gi = m_messageGlyphOffset + g;
-                const int cellX = gi * m_glyphW;
-                const int cellY = row * m_glyphH;
-                rasterCell(cellX, cellY, CHARS_MESSAGE[static_cast<size_t>(g)], penColor);
-                const int uvIdx = gi * m_brightnessLevels * m_colorVariants
-                                  + cv * m_brightnessLevels + b;
-                m_glyphUVs[static_cast<size_t>(uvIdx)] = UVRect{
-                    static_cast<float>(cellX) / atlasW,
-                    static_cast<float>(cellY) / atlasH,
-                    static_cast<float>(m_glyphW) / atlasW,
-                    static_cast<float>(m_glyphH) / atlasH
-                };
-            }
+            const int cellY = (cv * m_brightnessLevels + b) * m_glyphH;
+            for (int g = 0; g < m_glyphCount; ++g)
+                rasterCell(g * m_glyphW, cellY, chars[static_cast<size_t>(g)], penColor);
+            for (int g = 0; g < msgGlyphCount; ++g)
+                rasterCell((m_messageGlyphOffset + g) * m_glyphW, cellY, CHARS_MESSAGE[static_cast<size_t>(g)],
+                           penColor);
         }
     }
 
-    // Distance → brightness-level lookup (mirrors UCR3 lines 230-236).
-    m_brightnessMap.assign(BRIGHTNESS_MAP_SIZE, 0);
-    for (int d = 0; d < BRIGHTNESS_MAP_SIZE; ++d) {
-        const float brightness = std::pow(fadeRate, static_cast<float>(d));
-        const int level = std::clamp(
-            static_cast<int>((1.0f - brightness) * (m_brightnessLevels - 1) + 0.5f),
-            0, m_brightnessLevels - 1);
-        m_brightnessMap[static_cast<size_t>(d)] = level;
+    if (face != nullptr && m_rasterFontSize != fontSize) {
+        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fontSize));  // leave the face at the requested size
     }
 }
 
@@ -371,96 +435,8 @@ void GlyphAtlas::buildMetricsOnly(Color color, std::string_view colorMode,
                                   bool depthEnabled, int depthIntensity,
                                   int maxTextureSize, int glyphSpacingPct) {
     (void)depthIntensity;
-    (void)maxTextureSize;  // unused: metrics-only path doesn't allocate pixels
-    const float effectiveGridStep = std::clamp(glyphSpacingPct, 20, 100) / 100.0f;
-
-    const std::u32string& chars = charsetString(charset);
-    m_glyphCount = static_cast<int>(chars.size());
-
-    FT_Face face = m_impl ? m_impl->faceFor(charset) : nullptr;
-
-    int cellH = fontSize;
-    if (face != nullptr) {
-        if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fontSize)) == 0) {
-            const int ftHeight = static_cast<int>(face->size->metrics.height >> 6);
-            cellH = std::max(ftHeight, fontSize);
-        }
-    }
-    m_glyphH = cellH;
-    m_glyphW = cellH;
-    m_charStepW = std::max(1, static_cast<int>(fontSize * effectiveGridStep));
-    m_charStepH = m_charStepW;
-    m_messageStepW = std::max(1, static_cast<int>(fontSize * MESSAGE_STEP_RATIO));
-
-    m_hasDepthVariants = false;
-    m_depthVariantBase = 0;
-    if (colorMode == "rainbow") {
-        m_colorVariants = RAINBOW_HUES;
-        m_brightnessLevels = RAINBOW_BRIGHTNESS;
-    } else if (colorMode == "rainbow_gradient") {
-        m_colorVariants = RAINBOW_PLUS_HUES;
-        m_brightnessLevels = RAINBOW_PLUS_BRIGHTNESS;
-    } else if (colorMode == "neon") {
-        m_colorVariants = RAINBOW_PLUS_HUES;
-        m_brightnessLevels = RAINBOW_PLUS_BRIGHTNESS;
-    } else {
-        m_brightnessLevels = SINGLE_BRIGHTNESS;
-        m_colorVariants = 1;
-        m_hasDepthVariants = depthEnabled;
-    }
-    (void)color;
-
-    int msgGlyphCount = 0;
-    if (charset != "ascii") {
-        m_messageGlyphOffset = m_glyphCount;
-        msgGlyphCount = static_cast<int>(CHARS_MESSAGE.size());
-    } else {
-        m_messageGlyphOffset = 0;
-    }
-    const int totalGlyphs = m_glyphCount + msgGlyphCount;
-
-    const int rows = m_colorVariants * m_brightnessLevels;
-    if (totalGlyphs <= 0 || m_glyphW <= 0 || m_glyphH <= 0 || rows <= 0
-        || totalGlyphs > INT_MAX / m_glyphW || rows > INT_MAX / m_glyphH) {
-        return;
-    }
-
-    const int atlasW = totalGlyphs * m_glyphW;
-    const int atlasH = rows * m_glyphH;
-    m_atlasW = atlasW;
-    m_atlasH = atlasH;
-
-    m_glyphUVs.assign(static_cast<size_t>(totalGlyphs * m_brightnessLevels * m_colorVariants),
-                      UVRect{});
-    for (int cv = 0; cv < m_colorVariants; ++cv) {
-        for (int b = 0; b < m_brightnessLevels; ++b) {
-            const int row = cv * m_brightnessLevels + b;
-            for (int g = 0; g < totalGlyphs; ++g) {
-                const int cellX = g * m_glyphW;
-                const int cellY = row * m_glyphH;
-                const int uvIdx = g * m_brightnessLevels * m_colorVariants
-                                  + cv * m_brightnessLevels + b;
-                m_glyphUVs[static_cast<size_t>(uvIdx)] = UVRect{
-                    static_cast<float>(cellX) / atlasW,
-                    static_cast<float>(cellY) / atlasH,
-                    static_cast<float>(m_glyphW) / atlasW,
-                    static_cast<float>(m_glyphH) / atlasH
-                };
-            }
-        }
-    }
-
-    m_brightnessMap.assign(BRIGHTNESS_MAP_SIZE, 0);
-    for (int d = 0; d < BRIGHTNESS_MAP_SIZE; ++d) {
-        const float brightness = std::pow(fadeRate, static_cast<float>(d));
-        const int level = std::clamp(
-            static_cast<int>((1.0f - brightness) * (m_brightnessLevels - 1) + 0.5f),
-            0, m_brightnessLevels - 1);
-        m_brightnessMap[static_cast<size_t>(d)] = level;
-    }
-
-    // Cache-hit path: image is loaded externally from .atlas binary, not here.
-    m_image = Image{};
+    // The same layout as build(), texture-size clamp included; the image stays empty (a disk-cache hit loads it).
+    layout(color, colorMode, fontSize, charset, fadeRate, depthEnabled, maxTextureSize, glyphSpacingPct, nullptr);
 }
 
 void GlyphAtlas::remapUVs(int yPixelOffset, int combinedW, int combinedH) {
@@ -511,9 +487,13 @@ namespace {
 // .atlas binary format helpers. Little-endian on disk (matches our targets:
 // UCR3 ARM64 + RPi5 are both LE). Field-by-field I/O avoids the struct-padding
 // portability hole that hits a packed-struct read.
+//
+// Version 2 (1.1.0): the file holds the header and the pixels only. The metrics, UV table and brightness map are
+// computed by layout() from the same inputs as a fresh build, and the header must match them exactly, or the file
+// is not used. Version 1 files (1.0.0) also stored the UVs and the brightness map, but not the cell step or the font
+// size, so a cache hit lost Glyph spacing.
 constexpr char     kAtlasMagic[4] = {'M', 'R', 'A', 'T'};
-constexpr uint32_t kAtlasVersion  = 1;
-constexpr int      kHeaderBytes   = 64;
+constexpr uint32_t kAtlasVersion  = 2;
 constexpr int      kReserved0Bytes = 3;
 constexpr int      kReserved1Bytes = 12;
 
@@ -530,7 +510,50 @@ bool readPod(std::istream& is, T& v) {
     return static_cast<bool>(is);
 }
 
+struct AtlasFileHeader {
+    uint32_t atlasW{0};
+    uint32_t atlasH{0};
+    uint32_t glyphCount{0};
+    uint32_t brightnessLevels{0};
+    uint32_t colorVariants{0};
+    uint8_t  hasDepthVariants{0};
+    int32_t  depthVariantBase{0};
+    int32_t  messageGlyphOffset{0};
+    uint32_t glyphW{0};
+    uint32_t glyphH{0};
+    uint32_t pixelBytes{0};
+};
+
+bool readHeader(std::istream& f, AtlasFileHeader& h) {
+    char magic[4]{};
+    f.read(magic, 4);
+    if (!f || std::memcmp(magic, kAtlasMagic, 4) != 0) return false;
+    uint32_t version = 0;
+    if (!readPod(f, version) || version != kAtlasVersion) return false;
+    uint8_t reserved0[kReserved0Bytes] = {0, 0, 0};
+    uint8_t reserved1[kReserved1Bytes] = {0};
+    if (!readPod(f, h.atlasW) || !readPod(f, h.atlasH) || !readPod(f, h.glyphCount) ||
+        !readPod(f, h.brightnessLevels) || !readPod(f, h.colorVariants) || !readPod(f, h.hasDepthVariants)) {
+        return false;
+    }
+    f.read(reinterpret_cast<char*>(reserved0), kReserved0Bytes);
+    if (!f) return false;
+    if (!readPod(f, h.depthVariantBase) || !readPod(f, h.messageGlyphOffset) || !readPod(f, h.glyphW) ||
+        !readPod(f, h.glyphH) || !readPod(f, h.pixelBytes)) {
+        return false;
+    }
+    f.read(reinterpret_cast<char*>(reserved1), kReserved1Bytes);
+    return static_cast<bool>(f);
+}
+
 }  // namespace
+
+bool GlyphAtlas::isCurrentCacheFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    AtlasFileHeader h;
+    return readHeader(f, h);
+}
 
 bool GlyphAtlas::saveToFile(const std::string& path) const {
     if (m_image.empty() || m_atlasW <= 0 || m_atlasH <= 0) return false;
@@ -538,149 +561,73 @@ bool GlyphAtlas::saveToFile(const std::string& path) const {
                                       * static_cast<size_t>(m_atlasH) * 4;
     if (m_image.pixels.size() != expectedPixelBytes) return false;
 
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
+    // Written to a temporary name and renamed, so a reader never sees a half-written file.
+    const std::string tmpPath = path + ".tmp";
+    {
+        std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
 
-    f.write(kAtlasMagic, 4);
-    writePod<uint32_t>(f, kAtlasVersion);
-    writePod<uint32_t>(f, static_cast<uint32_t>(m_atlasW));
-    writePod<uint32_t>(f, static_cast<uint32_t>(m_atlasH));
-    writePod<uint32_t>(f, static_cast<uint32_t>(m_glyphCount));
-    writePod<uint32_t>(f, static_cast<uint32_t>(m_brightnessLevels));
-    writePod<uint32_t>(f, static_cast<uint32_t>(m_colorVariants));
-    writePod<uint8_t>(f, static_cast<uint8_t>(m_hasDepthVariants ? 1 : 0));
-    const uint8_t reserved0[kReserved0Bytes] = {0, 0, 0};
-    f.write(reinterpret_cast<const char*>(reserved0), kReserved0Bytes);
-    writePod<int32_t>(f, static_cast<int32_t>(m_depthVariantBase));
-    writePod<int32_t>(f, static_cast<int32_t>(m_messageGlyphOffset));
-    writePod<uint32_t>(f, static_cast<uint32_t>(m_brightnessMap.size()));
-    writePod<uint32_t>(f, static_cast<uint32_t>(m_glyphUVs.size()));
-    writePod<uint32_t>(f, static_cast<uint32_t>(expectedPixelBytes));
-    const uint8_t reserved1[kReserved1Bytes] = {0};
-    f.write(reinterpret_cast<const char*>(reserved1), kReserved1Bytes);
-
-    // Payload: brightnessMap (int32 LE) -> glyphUVs (4× float LE) -> pixels (BGRA).
-    for (int level : m_brightnessMap) {
-        writePod<int32_t>(f, static_cast<int32_t>(level));
+        f.write(kAtlasMagic, 4);
+        writePod<uint32_t>(f, kAtlasVersion);
+        writePod<uint32_t>(f, static_cast<uint32_t>(m_atlasW));
+        writePod<uint32_t>(f, static_cast<uint32_t>(m_atlasH));
+        writePod<uint32_t>(f, static_cast<uint32_t>(m_glyphCount));
+        writePod<uint32_t>(f, static_cast<uint32_t>(m_brightnessLevels));
+        writePod<uint32_t>(f, static_cast<uint32_t>(m_colorVariants));
+        writePod<uint8_t>(f, static_cast<uint8_t>(m_hasDepthVariants ? 1 : 0));
+        const uint8_t reserved0[kReserved0Bytes] = {0, 0, 0};
+        f.write(reinterpret_cast<const char*>(reserved0), kReserved0Bytes);
+        writePod<int32_t>(f, static_cast<int32_t>(m_depthVariantBase));
+        writePod<int32_t>(f, static_cast<int32_t>(m_messageGlyphOffset));
+        writePod<uint32_t>(f, static_cast<uint32_t>(m_glyphW));
+        writePod<uint32_t>(f, static_cast<uint32_t>(m_glyphH));
+        writePod<uint32_t>(f, static_cast<uint32_t>(expectedPixelBytes));
+        const uint8_t reserved1[kReserved1Bytes] = {0};
+        f.write(reinterpret_cast<const char*>(reserved1), kReserved1Bytes);
+        f.write(reinterpret_cast<const char*>(m_image.pixels.data()),
+                static_cast<std::streamsize>(m_image.pixels.size()));
+        if (!f) {
+            f.close();
+            std::remove(tmpPath.c_str());
+            return false;
+        }
     }
-    for (const auto& uv : m_glyphUVs) {
-        writePod<float>(f, uv.x);
-        writePod<float>(f, uv.y);
-        writePod<float>(f, uv.w);
-        writePod<float>(f, uv.h);
+    if (std::rename(tmpPath.c_str(), path.c_str()) != 0) {
+        std::remove(tmpPath.c_str());
+        return false;
     }
-    f.write(reinterpret_cast<const char*>(m_image.pixels.data()),
-            static_cast<std::streamsize>(m_image.pixels.size()));
-
-    return static_cast<bool>(f);
+    return true;
 }
 
 bool GlyphAtlas::loadFromFile(const std::string& path) {
+    // Precondition: the metrics are laid out for the same inputs (buildMetricsOnly).
+    if (m_atlasW <= 0 || m_atlasH <= 0 || m_glyphCount <= 0) return false;
+
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
+    AtlasFileHeader h;
+    if (!readHeader(f, h)) return false;
 
-    char magic[4]{};
-    f.read(magic, 4);
-    if (!f || std::memcmp(magic, kAtlasMagic, 4) != 0) return false;
-
-    uint32_t version = 0;
-    if (!readPod(f, version) || version != kAtlasVersion) return false;
-
-    uint32_t atlasW = 0;
-    uint32_t atlasH = 0;
-    uint32_t glyphCount = 0;
-    uint32_t brightnessLevels = 0;
-    uint32_t colorVariants = 0;
-    uint8_t  hasDepthVariants = 0;
-    uint8_t  reserved0[kReserved0Bytes] = {0, 0, 0};
-    int32_t  depthVariantBase = 0;
-    int32_t  messageGlyphOffset = 0;
-    uint32_t brightnessMapSize = 0;
-    uint32_t glyphUVsCount = 0;
-    uint32_t pixelByteCount = 0;
-    uint8_t  reserved1[kReserved1Bytes] = {0};
-
-    if (!readPod(f, atlasW) || !readPod(f, atlasH)) return false;
-    if (!readPod(f, glyphCount) || !readPod(f, brightnessLevels) || !readPod(f, colorVariants)) {
+    // The file must describe exactly the layout just computed (it is keyed by the same inputs; this also rejects a
+    // file built for another GPU texture limit or a damaged one).
+    const uint64_t expectedPixelBytes = static_cast<uint64_t>(m_atlasW) * static_cast<uint64_t>(m_atlasH) * 4;
+    if (h.atlasW != static_cast<uint32_t>(m_atlasW) || h.atlasH != static_cast<uint32_t>(m_atlasH) ||
+        h.glyphCount != static_cast<uint32_t>(m_glyphCount) ||
+        h.brightnessLevels != static_cast<uint32_t>(m_brightnessLevels) ||
+        h.colorVariants != static_cast<uint32_t>(m_colorVariants) ||
+        (h.hasDepthVariants != 0) != m_hasDepthVariants || h.depthVariantBase != m_depthVariantBase ||
+        h.messageGlyphOffset != m_messageGlyphOffset || h.glyphW != static_cast<uint32_t>(m_glyphW) ||
+        h.glyphH != static_cast<uint32_t>(m_glyphH) || static_cast<uint64_t>(h.pixelBytes) != expectedPixelBytes) {
         return false;
     }
-    if (!readPod(f, hasDepthVariants)) return false;
-    f.read(reinterpret_cast<char*>(reserved0), kReserved0Bytes);
-    if (!f) return false;
-    if (!readPod(f, depthVariantBase) || !readPod(f, messageGlyphOffset)) return false;
-    if (!readPod(f, brightnessMapSize) || !readPod(f, glyphUVsCount) || !readPod(f, pixelByteCount)) {
-        return false;
-    }
-    f.read(reinterpret_cast<char*>(reserved1), kReserved1Bytes);
+
+    std::vector<uint8_t> pixels(static_cast<size_t>(expectedPixelBytes), 0);
+    f.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
     if (!f) return false;
 
-    // Internal-consistency check: pixel byte count must agree with atlas dims.
-    if (static_cast<uint64_t>(pixelByteCount)
-        != static_cast<uint64_t>(atlasW) * static_cast<uint64_t>(atlasH) * 4) {
-        return false;
-    }
-    // Brightness map is fixed at 128 entries (BRIGHTNESS_MAP_SIZE).
-    if (brightnessMapSize != static_cast<uint32_t>(BRIGHTNESS_MAP_SIZE)) return false;
-    // UV table size must match flat-array layout: glyphCount-derived total × levels × variants.
-    // We can't verify the exact glyphCount expansion here without re-deriving the charset,
-    // but glyphUVsCount > 0 and divisible by (brightnessLevels * colorVariants) is a sanity check.
-    if (glyphUVsCount == 0 || brightnessLevels == 0 || colorVariants == 0) return false;
-    if (glyphUVsCount % (brightnessLevels * colorVariants) != 0) return false;
-
-    // Read payload.
-    std::vector<int> brightnessMap(brightnessMapSize, 0);
-    for (uint32_t i = 0; i < brightnessMapSize; ++i) {
-        int32_t v = 0;
-        if (!readPod(f, v)) return false;
-        brightnessMap[i] = static_cast<int>(v);
-    }
-
-    std::vector<UVRect> glyphUVs(glyphUVsCount, UVRect{});
-    for (uint32_t i = 0; i < glyphUVsCount; ++i) {
-        float ux = 0.0f;
-        float uy = 0.0f;
-        float uw = 0.0f;
-        float uh = 0.0f;
-        if (!readPod(f, ux) || !readPod(f, uy) || !readPod(f, uw) || !readPod(f, uh)) return false;
-        glyphUVs[i] = UVRect{ux, uy, uw, uh};
-    }
-
-    std::vector<uint8_t> pixels(pixelByteCount, 0);
-    f.read(reinterpret_cast<char*>(pixels.data()), pixelByteCount);
-    if (!f) return false;
-
-    // All reads succeeded. Commit to instance state.
-    m_atlasW             = static_cast<int>(atlasW);
-    m_atlasH             = static_cast<int>(atlasH);
-    m_glyphCount         = static_cast<int>(glyphCount);
-    m_brightnessLevels   = static_cast<int>(brightnessLevels);
-    m_colorVariants      = static_cast<int>(colorVariants);
-    m_hasDepthVariants   = (hasDepthVariants != 0);
-    m_depthVariantBase   = static_cast<int>(depthVariantBase);
-    m_messageGlyphOffset = static_cast<int>(messageGlyphOffset);
-    m_brightnessMap      = std::move(brightnessMap);
-    m_glyphUVs           = std::move(glyphUVs);
-    m_image.width        = m_atlasW;
-    m_image.height       = m_atlasH;
-    m_image.pixels       = std::move(pixels);
-    // Glyph cell + step dims aren't in the file — derive from atlas + glyphCount.
-    // totalGlyphs (cols) = atlasW / glyphW; rows = atlasH / glyphH; rows = colorVariants*brightnessLevels.
-    // glyphCount only counts the primary charset; total glyph columns also include msg block.
-    const int rows = m_colorVariants * m_brightnessLevels;
-    if (rows > 0 && m_atlasH % rows == 0) {
-        m_glyphH = m_atlasH / rows;
-        m_glyphW = m_glyphH;  // square cells (matches build())
-    }
-    // Step ratios are deterministic on fontSize, but we don't have fontSize on disk.
-    // Reconstruct from glyph dims: glyphH was max(ftHeight, fontSize) so we can't
-    // recover fontSize exactly — use glyphH as a proxy. Engine consumers don't
-    // need pixel-perfect step values; they're advisory layout hints.
-    constexpr float GRID_STEP_RATIO    = 0.85f;
-    constexpr float MESSAGE_STEP_RATIO = 0.55f;
-    m_charStepW    = std::max(1, static_cast<int>(m_glyphH * GRID_STEP_RATIO));
-    m_charStepH    = m_charStepW;
-    m_messageStepW = std::max(1, static_cast<int>(m_glyphH * MESSAGE_STEP_RATIO));
-
+    m_image.width  = m_atlasW;
+    m_image.height = m_atlasH;
+    m_image.pixels = std::move(pixels);
     return true;
 }
 

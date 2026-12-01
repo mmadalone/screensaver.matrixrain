@@ -20,6 +20,11 @@ matrixrain_add_test(lanes   test_lanes.cpp)
 matrixrain_add_test(tapstreams test_tapstreams.cpp)
 matrixrain_add_test(gravity test_gravity.cpp)
 matrixrain_add_test(wipe    test_wipe.cpp)
+matrixrain_add_test(atlas   test_atlas.cpp)
+# The bundled font (the cache bug needs a real line height) and a scratch directory for cache files
+target_compile_definitions(test_atlas PRIVATE
+    MATRIXRAIN_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/../../kodi-addons/screensaver.matrixrain/resources/fonts/NotoSansMonoCJKjp.otf"
+    MATRIXRAIN_TEST_TMPDIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")
 
 # Phase 2 visual gate: build a real atlas with FreeType + Noto CJK font, dump
 # pixels as PPM. Manual eyeball check, not a CTest target.

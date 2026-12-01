@@ -43,6 +43,13 @@ struct AtlasInputs {
 
 // Output of buildSingle: phase timings + cache-hit flag. Mirrors UCR3
 // AtlasBuildResult (atlasbuilder.h:36-41); qint64 → int64_t.
+// What pruneCacheDir did.
+struct CachePruneResult {
+    int      removedFiles{0};
+    uint64_t removedBytes{0};
+    uint64_t keptBytes{0};
+};
+
 struct AtlasBuildResult {
     bool    cacheHit{false};
     int64_t cacheKeyMs{0};
@@ -52,32 +59,29 @@ struct AtlasBuildResult {
 
 class AtlasBuilder {
  public:
-    // FNV-1a 64-bit hash of the canonical 6-input string. Returns 16-char
-    // lowercase hex. The 6 inputs (color, colorMode, fontSize, charset, fadeRate,
-    // depthEnabled) match UCR3 atlasbuilder.cpp:13-22 byte-for-byte at the input
-    // level -- depthIntensity is intentionally excluded because GlyphAtlas::build
-    // ignores it (atlas content is invariant; including it would cause spurious
-    // cache misses).
-    static std::string cacheKey(const AtlasInputs& inputs);
+    // FNV-1a 64-bit hash of the canonical input string. Returns 16-char lowercase hex. Inputs: color, colorMode,
+    // fontSize, charset, fadeRate, depthEnabled (as UCR3 atlasbuilder.cpp:13-22), glyphSpacingPct, the font file's
+    // fingerprint (GlyphAtlas::fontFingerprint) and the cache format. depthIntensity is intentionally excluded
+    // because GlyphAtlas::build ignores it (including it would cause spurious cache misses); maxTextureSize too: a
+    // cached file whose layout does not match the clamped layout is rejected on load.
+    static std::string cacheKey(const AtlasInputs& inputs, uint64_t fontFingerprint = 0);
+
+    // Keeps the disk cache bounded: removes files of an older cache format and leftover temporary files, then the
+    // least recently used .atlas files (a cache hit refreshes a file's time) until at most maxBytes remain. Only
+    // touches *.atlas and *.tmp files in cacheDir.
+    static CachePruneResult pruneCacheDir(std::string_view cacheDir, uint64_t maxBytes);
 
     // Build outAtlas, hitting the in-memory cache (process-scoped) and optional
     // disk cache before falling back to a fresh FreeType raster:
     //
-    //   1. In-memory hit  : key == s_lastKey AND outAtlas.isBuilt()  -> no work
-    //   2. Disk hit       : cacheDir non-empty AND outAtlas.loadFromFile(path)
+    //   1. In-memory hit  : outAtlas.builtKey() == key and it holds pixels -> no work
+    //   2. Disk hit       : buildMetricsOnly (same layout as a build) + loadFromFile(path) of matching pixels
     //   3. Cache miss     : outAtlas.build() -> if cacheDir, outAtlas.saveToFile()
     //
     // outAtlas must already have any required fonts loaded via loadFont().
     static AtlasBuildResult buildSingle(GlyphAtlas& outAtlas, const AtlasInputs& inputs,
                                         std::string_view cacheDir = {});
 
- private:
-    // Process-scoped one-slot cache key. The screensaver only ever has one
-    // active atlas at a time; settings changes invalidate. Storing the key
-    // string (rather than a copy of the atlas) sidesteps GlyphAtlas's
-    // non-copyable PIMPL contract while preserving the same cache-hit pattern
-    // for the only consumer that matters (caller owns outAtlas across calls).
-    static std::string s_lastKey;
 };
 
 }  // namespace matrixrain

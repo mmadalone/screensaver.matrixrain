@@ -91,6 +91,10 @@ void main() {
 
 namespace matrix_kodi {
 
+// Upper bound of the on-disk character-image cache (atlas_cache/). One atlas is 0.5-90 MB depending on colour mode
+// and font size; this keeps the recent settings' atlases and drops the least recently used beyond it.
+constexpr uint64_t kAtlasCacheMaxBytes = 256ull * 1024ull * 1024ull;
+
 // ATTR_DLL_LOCAL as on Kodi's own addon classes (kodi/addon-instance/Screensaver.h): the class is not exported.
 class ATTR_DLL_LOCAL CMatrixRainScreensaver : public kodi::addon::CAddonBase,
                                               public kodi::addon::CInstanceScreensaver {
@@ -214,6 +218,17 @@ bool CMatrixRainScreensaver::Start() {
     m_fontPath      = kodi::addon::GetAddonPath("resources/fonts/NotoSansMonoCJKjp.otf");
     m_atlasCacheDir = kodi::addon::GetUserPath("atlas_cache");
     kodi::vfs::CreateDirectory(m_atlasCacheDir);
+    {
+        // Keep the character-image cache bounded (it grew without limit up to 1.0.0, ~1 GB on the box) and drop
+        // files of the old cache format, which can no longer be used.
+        const matrixrain::CachePruneResult pr =
+            matrixrain::AtlasBuilder::pruneCacheDir(m_atlasCacheDir, kAtlasCacheMaxBytes);
+        if (pr.removedFiles > 0) {
+            kodi::Log(ADDON_LOG_INFO, "matrixrain: atlas cache pruned: %d file(s), %llu MB removed, %llu MB kept",
+                      pr.removedFiles, static_cast<unsigned long long>(pr.removedBytes >> 20),
+                      static_cast<unsigned long long>(pr.keptBytes >> 20));
+        }
+    }
 
     // 3. Compile shaders + link program.
     m_vs = glCreateShader(GL_VERTEX_SHADER);
@@ -397,9 +412,10 @@ bool CMatrixRainScreensaver::rebuildAtlas() {
             matrixrain::AtlasBuilder::buildSingle(m_atlas, in, m_atlasCacheDir);
         }
         kodi::Log(ADDON_LOG_INFO,
-                  "matrixrain: layer atlas built (mode=%s totalMs=%lld cacheHit=%d)",
+                  "matrixrain: layer atlas built (mode=%s totalMs=%lld cacheHit far/mid/near=%d/%d/%d)",
                   in.colorMode.c_str(), static_cast<long long>(t.totalMs),
-                  t.cacheHit ? 1 : 0);
+                  (t.cacheHit || t.layerCacheHit[0]) ? 1 : 0, (t.cacheHit || t.layerCacheHit[1]) ? 1 : 0,
+                  (t.cacheHit || t.layerCacheHit[2]) ? 1 : 0);
         m_haveAtlas = true;
         return true;
     }
