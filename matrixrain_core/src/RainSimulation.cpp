@@ -15,15 +15,13 @@ namespace matrixrain {
 
 namespace {
 
-constexpr int   TICK_BASE_MS      = 50;     // baseline timer interval at speed 1.0 (20 FPS)
-constexpr int   TICK_MIN_MS       = 25;     // max speed cap (~40 FPS)
-constexpr int   TICK_MAX_MS       = 150;    // min speed cap (~7 FPS)
+// (the tick's bounds are in RainSimulation.h: RAIN_TICK_*_MS, rainTickIntervalMs())
 constexpr float SPEED_MIN         = 0.1f;
 constexpr int   MAX_QUADS         = 16383;  // uint16 index cap
 constexpr int   PAUSE_MIN         = 2;
 constexpr float PAUSE_SCALE       = 15.0f;
 constexpr int   INIT_STAGGER_MULT = 2;
-constexpr float GOLDEN_RATIO      = 0.618033988749895f;
+constexpr double GOLDEN_RATIO     = 0.618033988749895;  // double as on the remote: exact lane and hue walks
 constexpr int   CELL_AGE_MAX      = 9999;
 
 inline int isize(const std::vector<int>& v)         { return static_cast<int>(v.size()); }
@@ -32,7 +30,7 @@ inline int isize(const std::vector<StreamState>& v) { return static_cast<int>(v.
 // Golden ratio step enforced coprime to n.
 int coprimeGoldenStep(int n) {
     if (n <= 1) return 1;
-    int step = std::max(1, static_cast<int>(n * static_cast<double>(GOLDEN_RATIO)));
+    int step = std::max(1, static_cast<int>(n * GOLDEN_RATIO));
     while (std::gcd(step, n) != 1) ++step;
     return step;
 }
@@ -379,7 +377,8 @@ void RainSimulation::advanceSimulation(const AtlasView& atlas) {
                                   ctx, m_invertTrail);
     m_glitch.advancePulses(ctx, m_message.messageBrightMut(), atlas.glyphCount);
 
-    int timerMs = std::clamp(static_cast<int>(TICK_BASE_MS / m_speed), TICK_MIN_MS, TICK_MAX_MS);
+    // timed with the interval the add-on's step clock runs at (remote v1.6.6)
+    int timerMs = rainTickIntervalMs(m_speed);
     m_message.advanceInjection(atlas, m_streams, ctx,
                                m_screenW, m_screenH, m_charset, m_dx, m_dy, timerMs);
 

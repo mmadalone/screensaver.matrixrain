@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <random>
 #include <string>
@@ -18,6 +19,26 @@ namespace matrixrain {
 
 inline constexpr int MAX_TRAIL_HISTORY = 180;  // max trail length + headroom (3× original)
 
+// The rain's tick, in one place (remote v1.6.6, rainsimulation.h): the add-on's step clock and the timing of
+// messages and subliminals all take the interval from rainTickIntervalMs(). Up to the remote's v1.6.5 (and in this
+// port up to 1.0.0) the simulation's copy capped the interval at 150 ms while the remote's timer went up to 300.
+inline constexpr int RAIN_TICK_BASE_MS = 50;   // the interval at speed 1.0 (20 steps a second)
+inline constexpr int RAIN_TICK_MIN_MS  = 25;   // the fastest tick (40 steps a second)
+inline constexpr int RAIN_TICK_MAX_MS  = 300;  // the slowest tick
+
+/// The tick interval in ms for a rain speed (speed > 0; RainSimulation keeps it at 0.1 or more).
+inline int rainTickIntervalMs(float speed) {
+    return std::clamp(static_cast<int>(static_cast<float>(RAIN_TICK_BASE_MS) / speed), RAIN_TICK_MIN_MS,
+                      RAIN_TICK_MAX_MS);
+}
+
+/// "Trail bend" (5-100 %) as the share of the way a stream's direction moves towards the rain's direction per tick
+/// in gravity mode (setGravityLerpRate): 0.02 at 5 %, 0.75 at 100 %. One mapping for the rain and the Rain layers
+/// (remote v1.6.6, rainsimulation.h).
+inline float gravityLerpRateForBend(int bendPercent) {
+    return 0.02f + static_cast<float>(bendPercent - 5) * 0.00768f;
+}
+
 // Per-stream state for a single rain column/trail.
 // Head advances 1 cell per tick along the (dx, dy) direction vector.
 // Maintains a position history ring buffer for curved trail rendering.
@@ -25,17 +46,22 @@ struct StreamState {
     int  headCol{0};         // current head column position (rounded from float)
     int  headRow{0};         // current head row position (rounded from float)
     int  dx{0};
-    int  dy{0};              // direction vector per tick (-1/0/+1 each, derived from float)
+    int  dy{1};              // direction vector per tick (-1/0/+1 each, derived from float)
     float headColF{0.0f};    // fractional column position (continuous movement)
     float headRowF{0.0f};    // fractional row position (continuous movement)
     float dxF{0.0f};
-    float dyF{0.0f};         // float direction vector (unit length, continuous angle)
+    float dyF{1.0f};         // float direction vector (unit length, continuous angle)
     int  trailLength{0};     // visible trail cells behind head
     int  colorVariant{0};    // atlas color variant (rainbow mode)
     bool active{false};      // currently raining
+    // A stream a tap (or a Random burst) started, "Stream spawn" (remote v1.6.6). It keeps the direction the tap
+    // gave it (gravity mode does not bend it), is never re-spawned, and is taken out of the list once it has left
+    // the screen.
+    bool tapStream{false};
     int  pauseTicks{0};      // countdown before restarting
     int  stutterFrames{0};   // > 0 = stream paused (stutter glitch)
     int  flashFrames{0};     // > 0 = stream at full brightness (flash glitch)
+    int  tapTicksLeft{0};    // a tap stream's remaining life in moving ticks, its guard against never leaving
     float depthFactor{1.0f}; // 3D depth parallax: 0.6 (far) to 1.4 (near)
 
     // Position history ring buffer.

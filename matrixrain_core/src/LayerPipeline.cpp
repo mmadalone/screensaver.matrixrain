@@ -182,7 +182,7 @@ void LayerPipeline::syncLayerConfig(const RainSimulation& primarySim, int autoRo
         ls.setDepthIntensity(primarySim.depthIntensity());
         ls.setDepthOverlay(primarySim.depthOverlay());
         ls.setGravityMode(primarySim.gravityMode());
-        ls.setGravityLerpRate(0.02f + (autoRotateBend - 5) * 0.00768f);
+        ls.setGravityLerpRate(gravityLerpRateForBend(autoRotateBend));
 
         if (m_layers[i].isInteractive) {
             ls.setGlitch(primarySim.glitch());

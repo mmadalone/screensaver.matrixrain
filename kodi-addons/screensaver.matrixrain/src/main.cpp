@@ -120,9 +120,8 @@ private:
     // Fan out current snapshot to RainSimulation + LayerPipeline + GravityDirection.
     void applyConfigToEngine();
 
-    // UCR3-style slider mappings (matrixrain.cpp:600-616).
+    // UCR3-style slider mapping (matrixrain.cpp:600-616). Trail bend uses the engine's gravityLerpRateForBend().
     static float autoRotateSpeedRadPerTick(int slider10to100);
-    static float autoRotateBendLerp(int slider5to100);
 
     bool isAtlasSetting(const std::string& name) const;
 
@@ -177,19 +176,13 @@ private:
 };
 
 // =====================================================================
-// Static mappers (mirror UCR3 matrixrain.cpp:603-613)
+// Static mapper (mirrors UCR3 matrixrain.cpp:603-613)
 // =====================================================================
 
 float CMatrixRainScreensaver::autoRotateSpeedRadPerTick(int v) {
     v = std::clamp(v, 10, 100);
     // Map 10..100% to 0.01..0.10 radians/tick (~60 s to ~6 s per revolution).
     return 0.01f + (v - 10) * 0.001f;
-}
-
-float CMatrixRainScreensaver::autoRotateBendLerp(int v) {
-    v = std::clamp(v, 5, 100);
-    // Map 5..100% to 0.02..0.75 lerp rate (UCR3 setAutoRotateBend).
-    return 0.02f + (v - 5) * 0.00768f;
 }
 
 bool CMatrixRainScreensaver::isAtlasSetting(const std::string& n) const {
@@ -449,7 +442,7 @@ void CMatrixRainScreensaver::applyConfigToEngine() {
     // setAutoRotateSpeed + setAutoRotateBend).
     const bool gravOn = m_config->gravityMode();
     m_sim.setGravityMode(gravOn);
-    m_sim.setGravityLerpRate(autoRotateBendLerp(m_config->autoRotateBend()));
+    m_sim.setGravityLerpRate(matrixrain::gravityLerpRateForBend(m_config->autoRotateBend()));
     m_gravity.setAutoRotateSpeed(autoRotateSpeedRadPerTick(m_config->autoRotateSpeed()));
     if (gravOn) m_gravity.startAutoRotation(); else m_gravity.stopAutoRotation();
 
@@ -566,8 +559,7 @@ void CMatrixRainScreensaver::Render() {
 
     // 2. Throttle simulation tick.
     auto now           = std::chrono::steady_clock::now();
-    const float spd    = std::max(0.01f, m_sim.speed());
-    const int tickMs   = std::clamp(static_cast<int>(50.0f / spd), 25, 150);
+    const int tickMs   = matrixrain::rainTickIntervalMs(m_sim.speed());  // 25-300 ms, shared with the engine
     auto elapsedMs     = std::chrono::duration_cast<std::chrono::milliseconds>(
                              now - m_lastTickTime).count();
     if (elapsedMs >= tickMs) {
