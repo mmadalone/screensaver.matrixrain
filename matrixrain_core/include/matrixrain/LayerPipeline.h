@@ -91,7 +91,11 @@ class LayerPipeline {
 
     // ----- Setter fan-out helpers (main thread) -----
     void applyDirection(std::string_view dir);
-    void applyGravityMode(bool g);
+    // Gravity mode on for every layer; off only together with the direction the layers come back to, the primary
+    // rain's (RainSimulation::leaveGravityModeFor). Remote v1.6.6: before, each layer came back to a direction it
+    // had saved itself, "down" when it had entered gravity mode before its first sync.
+    void applyGravityOn();
+    void applyGravityOff(std::string_view direction);
     void applyGravityDirection(float dx, float dy);
     void applyGravityLerpRate(float rate);
     void applySpawnSuppress(bool v);
@@ -124,6 +128,8 @@ class LayerPipeline {
     // ----- Accessors -----
     // Mid (layer index 1) is interactive -- routed glitch/chaos/tap from caller.
     RainSimulation&   midSim()             { return m_layers[1].sim; }
+    // Read-only view of one layer's simulation, 0 = far .. LAYER_COUNT - 1 = near (remote v1.6.6)
+    const RainSimulation& layerSim(int layer) const { return m_layers[layer].sim; }
     const GlyphAtlas& midAtlas() const     { return m_layers[1].atlas; }
 
     // Combined atlas pixel buffer for GPU upload. takeCombinedAtlasImage moves

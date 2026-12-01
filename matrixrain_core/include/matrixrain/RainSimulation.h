@@ -152,6 +152,11 @@ class RainSimulation {
     float dyF() const { return m_dyF; }
     bool gravityMode() const { return m_gravityMode; }
     bool setGravityMode(bool g);
+    /// Gravity mode off, and the rain on @p direction (one of validDirections()) instead of the direction this
+    /// simulation saved when it entered gravity mode; the streams are snapped to it as setGravityMode(false) does.
+    /// Not in gravity mode: the same as setDirection(). For the Rain layers, which come back to the primary rain's
+    /// direction (remote v1.6.6). @return true if gravity mode or the direction changed.
+    bool leaveGravityModeFor(std::string_view direction);
     bool setGravityDirection(float dx, float dy);
     void setGravityLerpRate(float rate) { m_gravityLerpRate = rate; }
 

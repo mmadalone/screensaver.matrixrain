@@ -174,14 +174,22 @@ void LayerPipeline::syncLayerConfig(const RainSimulation& primarySim, int autoRo
         ls.setSpeed(primarySim.speed() * m_layers[i].speedScale);
         ls.setDensity(primarySim.density() * m_layers[i].densityScale);
         ls.setTrailLength(primarySim.trailLength() * m_layers[i].trailPct / 100);
-        ls.setDirection(primarySim.direction());
         ls.setCharset(primarySim.charset());
         ls.setGlow(primarySim.glow());
         ls.setInvertTrail(primarySim.invertTrail());
         ls.setDepthEnabled(primarySim.depthEnabled());
         ls.setDepthIntensity(primarySim.depthIntensity());
         ls.setDepthOverlay(primarySim.depthOverlay());
-        ls.setGravityMode(primarySim.gravityMode());
+        // Direction and gravity: the layers rain the way the primary rain does (remote v1.6.6). In gravity mode they
+        // take the vector it heads for; otherwise its Direction, and a layer still in gravity mode leaves it for that
+        // direction. Up to 1.0.0 the Direction was set before gravity mode, so a layer entering gravity mode saved
+        // "down" whatever the Direction was.
+        if (primarySim.gravityMode()) {
+            ls.setGravityMode(true);
+            ls.setGravityDirection(primarySim.dxF(), primarySim.dyF());
+        } else {
+            ls.leaveGravityModeFor(primarySim.direction());
+        }
         ls.setGravityLerpRate(gravityLerpRateForBend(autoRotateBend));
 
         if (m_layers[i].isInteractive) {
@@ -246,8 +254,11 @@ void LayerPipeline::advanceTick() {
 void LayerPipeline::applyDirection(std::string_view dir) {
     for (int i = 0; i < LAYER_COUNT; ++i) m_layers[i].sim.setDirection(dir);
 }
-void LayerPipeline::applyGravityMode(bool g) {
-    for (int i = 0; i < LAYER_COUNT; ++i) m_layers[i].sim.setGravityMode(g);
+void LayerPipeline::applyGravityOn() {
+    for (int i = 0; i < LAYER_COUNT; ++i) m_layers[i].sim.setGravityMode(true);
+}
+void LayerPipeline::applyGravityOff(std::string_view direction) {
+    for (int i = 0; i < LAYER_COUNT; ++i) m_layers[i].sim.leaveGravityModeFor(direction);
 }
 void LayerPipeline::applyGravityDirection(float dx, float dy) {
     for (int i = 0; i < LAYER_COUNT; ++i) m_layers[i].sim.setGravityDirection(dx, dy);

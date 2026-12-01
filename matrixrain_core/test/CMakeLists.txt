@@ -18,6 +18,7 @@ matrixrain_add_test(streams test_streams.cpp)
 matrixrain_add_test(timing  test_timing.cpp)
 matrixrain_add_test(lanes   test_lanes.cpp)
 matrixrain_add_test(tapstreams test_tapstreams.cpp)
+matrixrain_add_test(gravity test_gravity.cpp)
 
 # Phase 2 visual gate: build a real atlas with FreeType + Noto CJK font, dump
 # pixels as PPM. Manual eyeball check, not a CTest target.

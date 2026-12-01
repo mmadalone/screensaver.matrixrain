@@ -478,7 +478,12 @@ void RainSimulation::resetAfterScreenOff(const AtlasView& atlas) {
 
 bool RainSimulation::setDirection(std::string_view d) {
     auto* e = findDir(d);
-    if (e == nullptr || m_direction == d) return false;
+    if (e == nullptr) return false;
+    // Remote v1.6.6: a Direction set while in gravity mode is the one gravity mode comes back to (with Auto-rotate
+    // on, gravity mode is switched on before the settings hand over the Direction, and the direction saved then was
+    // the default, "down").
+    if (m_gravityMode) m_savedDirection.assign(d);
+    if (m_direction == d) return false;
     m_direction.assign(d);
     m_dx = e->dx;
     m_dy = e->dy;
@@ -535,7 +540,12 @@ bool RainSimulation::setGravityMode(bool g) {
         m_direction.clear();
     } else {
         if (!m_savedDirection.empty()) {
-            setDirection(m_savedDirection);
+            // Remote v1.6.6: cleared first, so that the vector is written again even when the Direction was set in
+            // gravity mode (setDirection() returns early on an equal name, and the vector is the rotation's).
+            // A copy, because setDirection() reads its argument after it may have touched m_savedDirection.
+            const std::string saved = m_savedDirection;
+            m_direction.clear();
+            setDirection(saved);
             m_savedDirection.clear();
         }
         // Reset per-stream directions to avoid residual lerp drift (tap streams keep their own)
@@ -548,6 +558,13 @@ bool RainSimulation::setGravityMode(bool g) {
         }
     }
     return true;
+}
+
+bool RainSimulation::leaveGravityModeFor(std::string_view direction) {
+    if (!m_gravityMode) return setDirection(direction);
+    // setGravityMode(false) restores m_savedDirection and snaps the streams to it (remote v1.6.6)
+    if (findDir(direction) != nullptr) m_savedDirection.assign(direction);
+    return setGravityMode(false);
 }
 
 bool RainSimulation::setGravityDirection(float dx, float dy) {

@@ -33,6 +33,7 @@ class GravityDirection {
 
     // Set rotation speed in radians per tick (higher = faster rotation).
     void setAutoRotateSpeed(float radiansPerTick) { m_autoRotateSpeed = radiansPerTick; }
+    float autoRotateSpeed() const { return m_autoRotateSpeed; }
 
     float autoAngle() const { return m_autoAngle; }
 
