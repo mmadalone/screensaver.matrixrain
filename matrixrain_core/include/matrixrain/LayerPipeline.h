@@ -38,8 +38,6 @@ constexpr float LAYER_FAR_BRIGHTNESS      = 0.30f;
 struct BuildTimings {
     int64_t cacheKeyMs{0};
     int64_t layerBuildMs[3]{0, 0, 0};
-    int64_t composeMs{0};
-    int64_t remapMs{0};
     int64_t syncMs{0};
     int64_t totalMs{0};
     bool    cacheHit{false};             // the pipeline already held these atlases (nothing was built)
@@ -74,9 +72,9 @@ class LayerPipeline {
     bool loadFont(std::string_view alias, std::string_view fontPath);
 
     // ----- Atlas / build (main thread) -----
-    // Build 3 layer atlases (with per-layer scaled fontSizes), compose them
-    // vertically into m_combinedAtlasImage, remap UVs into the combined space.
-    // Per-layer caching is delegated to AtlasBuilder::buildSingle (which handles
+    // Build 3 layer atlases (with per-layer scaled fontSizes). Each layer keeps its own image and UV space and goes
+    // to the GPU as its own texture: stacked into one (up to 1.1.0) they exceeded GL_MAX_TEXTURE_SIZE in the multi-hue
+    // modes (neon at font 28: 4092 x 10848 on a 4096 GPU) and nothing was drawn. Per-layer caching is delegated to AtlasBuilder::buildSingle (which handles
     // both in-memory and on-disk .atlas binary cache when cacheDir is non-empty).
     // Writes phase timings into timingsOut. Caller invokes syncLayerConfig()
     // afterwards to forward the primary sim's runtime config to the 3 layer sims.
@@ -148,11 +146,19 @@ class LayerPipeline {
     const RainSimulation& layerSim(int layer) const { return m_layers[layer].sim; }
     const GlyphAtlas& midAtlas() const     { return m_layers[1].atlas; }
 
-    // Combined atlas pixel buffer for GPU upload. takeCombinedAtlasImage moves
-    // it out (frees CPU memory).
-    const Image& combinedAtlasImage() const noexcept { return m_combinedAtlasImage; }
-    Image        takeCombinedAtlasImage() noexcept;
-    void         clearCombinedAtlasImage() noexcept   { m_combinedAtlasImage = Image{}; }
+    // One layer's atlas image (0 = far .. LAYER_COUNT - 1 = near), for its own GPU texture. Each one is within the
+    // GPU limit the atlas was built for (AtlasInputs::maxTextureSize).
+    const Image& layerImage(int layer) const noexcept { return m_layers[layer].atlas.image(); }
+
+    // The index ranges of the last renderAll, in draw order, each drawn with its layer's texture: far trails, mid
+    // trails and glow, near trails, mid overlays (glitch trails, messages, pulses). Empty ranges are left out; the
+    // ranges cover every emitted index once.
+    struct DrawRange {
+        int layer;
+        int firstIndex;
+        int indexCount;
+    };
+    const std::vector<DrawRange>& lastFrameRanges() const noexcept { return m_frameRanges; }
 
     // Mid layer atlas built (gates initAllLayers + the addon's renderable check).
     bool atlasReady() const { return m_layers[1].atlas.glyphW() > 0; }
@@ -196,7 +202,7 @@ class LayerPipeline {
     void ensureOcclusion(float width, float height);
 
     RainLayer    m_layers[LAYER_COUNT];
-    Image        m_combinedAtlasImage;
+    std::vector<DrawRange> m_frameRanges;
     bool         m_enabled{false};
     bool         m_needsRebuild{false};
     BuildTimings m_lastTimings;

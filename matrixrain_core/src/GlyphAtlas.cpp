@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Phase 2 port of UCR3's src/ui/glyphatlas.cpp. The algorithms (color variants,
-// brightness map, UV table, messageGlyphOffset, remapUVs) are line-for-line
+// brightness map, UV table, messageGlyphOffset) are line-for-line
 // equivalent; the raster path is FreeType FT_Render_Glyph (FT_RENDER_MODE_NORMAL,
 // 8-bit alpha) composited into a CPU-side ARGB premul buffer using the same
 // BGRA byte order as QImage::Format_ARGB32_Premultiplied on little-endian.
@@ -464,21 +464,6 @@ void GlyphAtlas::buildMetricsOnly(Color color, std::string_view colorMode,
     (void)depthIntensity;
     // The same layout as build(), texture-size clamp included; the image stays empty (a disk-cache hit loads it).
     layout(color, colorMode, fontSize, charset, fadeRate, depthEnabled, maxTextureSize, glyphSpacingPct, nullptr);
-}
-
-void GlyphAtlas::remapUVs(int yPixelOffset, int combinedW, int combinedH) {
-    if (combinedW <= 0 || combinedH <= 0 || m_atlasW <= 0 || m_atlasH <= 0) return;
-    const float xScale = static_cast<float>(m_atlasW) / static_cast<float>(combinedW);
-    const float yScale = static_cast<float>(m_atlasH) / static_cast<float>(combinedH);
-    const float yOff   = static_cast<float>(yPixelOffset) / static_cast<float>(combinedH);
-    for (auto& uv : m_glyphUVs) {
-        uv = UVRect{
-            uv.x * xScale,
-            yOff + uv.y * yScale,
-            uv.w * xScale,
-            uv.h * yScale
-        };
-    }
 }
 
 AtlasView GlyphAtlas::view() const noexcept {

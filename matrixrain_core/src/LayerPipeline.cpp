@@ -4,9 +4,10 @@
 // Phase 2 port of UCR3's src/ui/matrixrain/layerpipeline.cpp. Algorithms preserved
 // line-for-line; Qt translations: QColor->Color, QString->std::string{,_view},
 // QImage->matrixrain::Image, QVector<T>->std::vector<T>, QRectF->UVRect, qreal->
-// float, qint64->int64_t, quint{8,16,32}->uint{8,16,32}_t. Compose pass replaces
-// QPainter::drawImage with a direct BGRA-row memcpy (both source and dest already
-// use ARGB premul / BGRA byte order, so byte output is identical).
+// float, qint64->int64_t, quint{8,16,32}->uint{8,16,32}_t. Port difference: the remote
+// stacks the three layer atlases into one texture; here each layer is its own texture and
+// renderAll reports which index ranges belong to which layer (lastFrameRanges), because the
+// stack exceeds the Raspberry Pi 5's 4096 px texture limit in the multi-hue colour modes.
 
 #include "matrixrain/LayerPipeline.h"
 
@@ -15,7 +16,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstring>
 #include <numeric>
 
 namespace matrixrain {
@@ -152,7 +152,8 @@ void LayerPipeline::build(const AtlasInputs& inputs, BuildTimings& timingsOut,
 
     // Instance-scoped cache: same inputs + already-built mid layer => skip rebuild.
     // (Per-layer disk cache via AtlasBuilder handles cross-instance persistence.)
-    if (layerKey == m_lastCacheKey && atlasReady() && !m_combinedAtlasImage.empty()) {
+    if (layerKey == m_lastCacheKey && atlasReady() && !m_layers[0].atlas.image().empty() &&
+        !m_layers[1].atlas.image().empty() && !m_layers[2].atlas.image().empty()) {
         timingsOut.cacheHit = true;
         timingsOut.totalMs = msSince(t0);
         m_lastTimings = timingsOut;
@@ -169,72 +170,6 @@ void LayerPipeline::build(const AtlasInputs& inputs, BuildTimings& timingsOut,
         timingsOut.layerCacheHit[i] = lr.cacheHit;
         timingsOut.layerBuildMs[i] = msSince(tBefore);
     }
-
-    const auto tBeforeCompose = std::chrono::steady_clock::now();
-
-    // Compose: max width, sum height. Each layer's pixels are copied row-by-row
-    // into the combined buffer (BGRA premul, so direct byte copy preserves color).
-    int maxW = 0;
-    int sumH = 0;
-    for (int i = 0; i < LAYER_COUNT; ++i) {
-        maxW = std::max(maxW, m_layers[i].atlas.image().width);
-        sumH += m_layers[i].atlas.image().height;
-    }
-    if (maxW <= 0 || sumH <= 0) {
-        // Degenerate atlas (e.g., FreeType not initialized) -- emit a 1x1 fallback
-        // so downstream GPU upload won't crash on a null pointer.
-        m_combinedAtlasImage.width = 1;
-        m_combinedAtlasImage.height = 1;
-        m_combinedAtlasImage.pixels.assign(4, 0);
-        timingsOut.totalMs = msSince(t0);
-        m_lastTimings = timingsOut;
-        return;
-    }
-
-    m_combinedAtlasImage.width = maxW;
-    m_combinedAtlasImage.height = sumH;
-    m_combinedAtlasImage.pixels.assign(static_cast<size_t>(maxW) * static_cast<size_t>(sumH) * 4, 0);
-
-    {
-        const size_t dstStride = static_cast<size_t>(maxW) * 4;
-        int yOff = 0;
-        for (int i = 0; i < LAYER_COUNT; ++i) {
-            const Image& src = m_layers[i].atlas.image();
-            if (src.empty()) {
-                yOff += m_layers[i].atlas.atlasH();
-                continue;
-            }
-            const size_t srcRowBytes = static_cast<size_t>(src.width) * 4;
-            for (int row = 0; row < src.height; ++row) {
-                const uint8_t* srcRow = src.pixels.data() + static_cast<size_t>(row) * srcRowBytes;
-                uint8_t* dstRow = m_combinedAtlasImage.pixels.data()
-                                  + (static_cast<size_t>(yOff + row) * dstStride);
-                std::memcpy(dstRow, srcRow, srcRowBytes);
-            }
-            yOff += src.height;
-        }
-    }
-    timingsOut.composeMs = msSince(tBeforeCompose);
-
-    const auto tBeforeRemap = std::chrono::steady_clock::now();
-    int combinedW = 0;
-    int combinedH = 0;
-    for (int i = 0; i < LAYER_COUNT; ++i) {
-        combinedW = std::max(combinedW, m_layers[i].atlas.atlasW());
-        combinedH += m_layers[i].atlas.atlasH();
-    }
-    {
-        int yOffset = 0;
-        for (int i = 0; i < LAYER_COUNT; ++i) {
-            m_layers[i].atlas.remapUVs(yOffset, combinedW, combinedH);
-            yOffset += m_layers[i].atlas.atlasH();
-        }
-    }
-    // Free per-layer pixel buffers -- combined image now holds all glyph rasters.
-    for (int i = 0; i < LAYER_COUNT; ++i) {
-        (void)m_layers[i].atlas.takeImage();
-    }
-    timingsOut.remapMs = msSince(tBeforeRemap);
 
     m_lastCacheKey = layerKey;
     timingsOut.totalMs = msSince(t0);
@@ -357,12 +292,6 @@ void LayerPipeline::applyResetAfterScreenOff() {
     for (int i = 0; i < LAYER_COUNT; ++i) {
         m_layers[i].sim.resetAfterScreenOff(m_layers[i].atlas.view());
     }
-}
-
-Image LayerPipeline::takeCombinedAtlasImage() noexcept {
-    Image out = std::move(m_combinedAtlasImage);
-    m_combinedAtlasImage = Image{};
-    return out;
 }
 
 void LayerPipeline::initAllLayers(float width, float height) {
@@ -515,10 +444,17 @@ void LayerPipeline::renderAll(MatrixRainVertex* verts, uint16_t* ixBuf,
         std::fill(m_layers[li].cellDrawn.begin(), m_layers[li].cellDrawn.end(), uint8_t{0});
     }
     m_frameStats = OcclusionStats{};
+    m_frameRanges.clear();
     // The screen size changed since the count's configuration: reconfigure, and this frame hides nothing.
     ensureOcclusion(width, height);
 
+    // Each stretch of quads is drawn with its layer's texture: record where it starts and ends
+    auto closeRange = [this, &ii](int layer, int firstIndex) {
+        if (ii > firstIndex) m_frameRanges.push_back(DrawRange{layer, firstIndex, ii - firstIndex});
+    };
+
     for (int li = 0; li < LAYER_COUNT; ++li) {
+        const int first = ii;
         renderLayerStreamTrails(li, verts, ixBuf, vi, ii,
                                 width, height,
                                 sortOrderScratch, streamColorScratch,
@@ -528,9 +464,12 @@ void LayerPipeline::renderAll(MatrixRainVertex* verts, uint16_t* ixBuf,
                                      width, height,
                                      baseVertexColor, glowFade);
         }
+        closeRange(li, first);
     }
 
+    const int overlayFirst = ii;
     renderMidInteractiveOverlays(verts, ixBuf, vi, ii, width, height, baseVertexColor);
+    closeRange(1, overlayFirst);
     m_occlusion.endFrame();
 }
 

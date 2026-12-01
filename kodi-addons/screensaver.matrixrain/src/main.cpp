@@ -3,15 +3,16 @@
 // Kodi binary screensaver addon — Matrix Rain.
 // Wraps matrixrain_core (Qt-free engine) behind kodi::addon::CInstanceScreensaver.
 //
-// Render pipeline (single draw call per frame):
-//   matrixrain::RainSimulation  (tick at clamped 50/speed ms cadence)
+// Render pipeline (one vertex/index upload per frame):
+//   matrixrain::RainSimulation  (steps from matrixrain::StepClock, 25-300 ms)
 //        ↓ countVisibleQuads (single-layer) OR LayerPipeline.countVisibleQuads
-//   matrixrain::SingleLayerRenderer.renderAll → MatrixRainVertex[] + uint16[]
+//   SingleLayerRenderer.renderAll OR LayerPipeline.renderAll → MatrixRainVertex[] + uint16[]
 //        ↓ glBufferData × 2
-//   glDrawElements(GL_TRIANGLES, ...)
+//   single layer: one glDrawElements; Rain layers: one per LayerPipeline::lastFrameRanges() entry, each with its
+//   layer's texture (far, mid, near, mid overlays)
 //
 // Atlas: FreeType (matrixrain::GlyphAtlas / LayerPipeline) → matrixrain::Image
-//        (BGRA premul) ↓ glTexImage2D(GL_RGBA, ...)
+//        (BGRA premul) ↓ glTexImage2D(GL_RGBA, ...), size-checked against GL_MAX_TEXTURE_SIZE
 // Fragment shader does `tex.bgra * v_color` to recover RGBA from BGRA upload.
 //
 // Cross-thread settings handoff per PLAN.md §6:
@@ -121,8 +122,13 @@ private:
     // GlyphAtlas or LayerPipeline based on m_config->layersEnabled().
     bool rebuildAtlas();
 
-    // Upload an Image to m_atlasTex (used by both single + layered paths).
-    void uploadImageToTexture(const matrixrain::Image& img);
+    // A texture object with the add-on's sampling parameters.
+    GLuint createTexture();
+    // Uploads an Image to `tex`. False (and an ERROR in the log) when the image is empty, larger than the GPU's
+    // GL_MAX_TEXTURE_SIZE, or the upload fails: then nothing would be drawn from that texture.
+    bool uploadImageToTexture(GLuint tex, const matrixrain::Image& img, const char* what);
+    // Builds the single-layer atlas into m_atlas and uploads it to m_atlasTex.
+    bool buildSingleAtlas(const matrixrain::AtlasInputs& in, bool upload);
 
     // Fan out current snapshot to RainSimulation + LayerPipeline + GravityDirection.
     void applyConfigToEngine();
@@ -155,7 +161,8 @@ private:
     GLuint m_fs{0};
     GLuint m_vbo{0};
     GLuint m_ibo{0};
-    GLuint m_atlasTex{0};
+    GLuint m_atlasTex{0};                                         // single-layer rain
+    GLuint m_layerTex[matrixrain::LayerPipeline::LAYER_COUNT]{0, 0, 0};  // Rain layers: one texture per layer
     GLint  m_locScreenSize{-1};
     GLint  m_locAtlas{-1};
     GLint  m_attrPos{-1};
@@ -254,12 +261,8 @@ bool CMatrixRainScreensaver::Start() {
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_glMaxTextureSize);
     glGenBuffers(1, &m_vbo);
     glGenBuffers(1, &m_ibo);
-    glGenTextures(1, &m_atlasTex);
-    glBindTexture(GL_TEXTURE_2D, m_atlasTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
+    m_atlasTex = createTexture();
+    for (GLuint& t : m_layerTex) t = createTexture();
 
     // 5. LayerPipeline pre-load (always loads fonts; build is deferred).
     m_layerPipeline.setEnabled(m_config->layersEnabled());
@@ -319,6 +322,9 @@ void CMatrixRainScreensaver::Stop() {
 
 void CMatrixRainScreensaver::releaseGL() {
     if (m_atlasTex) { glDeleteTextures(1, &m_atlasTex); m_atlasTex = 0; }
+    for (GLuint& t : m_layerTex) {
+        if (t) { glDeleteTextures(1, &t); t = 0; }
+    }
     if (m_vbo)      { glDeleteBuffers (1, &m_vbo);      m_vbo = 0; }
     if (m_ibo)      { glDeleteBuffers (1, &m_ibo);      m_ibo = 0; }
     if (m_program)  { glDeleteProgram(m_program);       m_program = 0; }
@@ -352,13 +358,57 @@ ADDON_STATUS CMatrixRainScreensaver::SetSetting(
 // Atlas build + config fan-out
 // =====================================================================
 
-void CMatrixRainScreensaver::uploadImageToTexture(const matrixrain::Image& img) {
-    if (img.empty()) return;
-    glBindTexture(GL_TEXTURE_2D, m_atlasTex);
+GLuint CMatrixRainScreensaver::createTexture() {
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
+    return tex;
+}
+
+bool CMatrixRainScreensaver::uploadImageToTexture(GLuint tex, const matrixrain::Image& img, const char* what) {
+    if (img.empty() || tex == 0) {
+        kodi::Log(ADDON_LOG_ERROR, "matrixrain: %s: no image to upload", what);
+        return false;
+    }
+    if (m_glMaxTextureSize > 0 && (img.width > m_glMaxTextureSize || img.height > m_glMaxTextureSize)) {
+        kodi::Log(ADDON_LOG_ERROR, "matrixrain: %s: %dx%d exceeds GL_MAX_TEXTURE_SIZE %d, not uploaded", what,
+                  img.width, img.height, static_cast<int>(m_glMaxTextureSize));
+        return false;
+    }
+    while (glGetError() != GL_NO_ERROR) {}  // start from a clean error state
+    glBindTexture(GL_TEXTURE_2D, tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
                  img.width, img.height, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, img.pixels.data());
+    const GLenum err = glGetError();
+    if (err != GL_NO_ERROR) {
+        kodi::Log(ADDON_LOG_ERROR, "matrixrain: %s: texture upload of %dx%d failed (GL error 0x%x)", what, img.width,
+                  img.height, static_cast<unsigned>(err));
+        return false;
+    }
+    return true;
+}
+
+bool CMatrixRainScreensaver::buildSingleAtlas(const matrixrain::AtlasInputs& in, bool upload) {
+    bool fontOk = m_atlas.loadFont("cjk",  m_fontPath);
+    fontOk      = m_atlas.loadFont("mono", m_fontPath) && fontOk;
+    if (!fontOk) {
+        kodi::Log(ADDON_LOG_ERROR, "matrixrain: failed to load font %s", m_fontPath.c_str());
+        return false;
+    }
+    const matrixrain::AtlasBuildResult r = matrixrain::AtlasBuilder::buildSingle(m_atlas, in, m_atlasCacheDir);
+    if (!m_atlas.isBuilt()) return false;
+    if (upload && !uploadImageToTexture(m_atlasTex, m_atlas.image(), "atlas")) return false;
+    kodi::Log(ADDON_LOG_INFO,
+              "matrixrain: atlas built (mode=%s charset=%s size=%d cacheHit=%d total=%lldms variants=%d)",
+              in.colorMode.c_str(), in.charset.c_str(), in.fontSize, r.cacheHit ? 1 : 0,
+              static_cast<long long>(r.totalMs), m_atlas.colorVariants());
+    return true;
 }
 
 bool CMatrixRainScreensaver::rebuildAtlas() {
@@ -374,55 +424,44 @@ bool CMatrixRainScreensaver::rebuildAtlas() {
     in.glyphSpacingPct = m_config->glyphSpacing();
 
     if (m_layerPipeline.enabled()) {
-        // Multi-layer build: 3 atlases composed vertically into one combined texture.
+        // Rain layers: three atlases, each uploaded to its own texture (one stacked texture exceeded the GPU limit
+        // in the multi-hue modes and drew nothing).
         matrixrain::BuildTimings t;
         m_layerPipeline.build(in, t, m_atlasCacheDir);
         m_layerPipeline.syncLayerConfig(m_sim, m_config->autoRotateBend());
         m_layerPipeline.clearNeedsRebuild();
 
-        if (!m_layerPipeline.atlasReady()) {
-            kodi::Log(ADDON_LOG_ERROR, "matrixrain: layer pipeline atlas build failed");
-            return false;
+        bool layersOk = m_layerPipeline.atlasReady();
+        if (!layersOk) kodi::Log(ADDON_LOG_ERROR, "matrixrain: layer pipeline atlas build failed");
+        static const char* const kLayerNames[] = {"far layer", "mid layer", "near layer"};
+        for (int i = 0; layersOk && i < matrixrain::LayerPipeline::LAYER_COUNT; ++i)
+            layersOk = uploadImageToTexture(m_layerTex[i], m_layerPipeline.layerImage(i), kLayerNames[i]);
+
+        // The single-layer m_atlas is the primary sim's AtlasView (grid sizing, brightness map), as on the remote
+        // (matrixrain.cpp:358). Uploaded only if the layers fall back to it.
+        if (!buildSingleAtlas(in, !layersOk)) return false;
+        if (!layersOk) {
+            // Rather than a black screen: plain rain for this showing
+            kodi::Log(ADDON_LOG_ERROR, "matrixrain: Rain layers unavailable, showing single-layer rain instead");
+            m_layerPipeline.setEnabled(false);
+            m_lastLayersEnabled = false;
+        } else {
+            kodi::Log(ADDON_LOG_INFO,
+                      "matrixrain: layer atlas built (mode=%s totalMs=%lld cacheHit far/mid/near=%d/%d/%d "
+                      "far/mid/near %dx%d/%dx%d/%dx%d)",
+                      in.colorMode.c_str(), static_cast<long long>(t.totalMs),
+                      (t.cacheHit || t.layerCacheHit[0]) ? 1 : 0, (t.cacheHit || t.layerCacheHit[1]) ? 1 : 0,
+                      (t.cacheHit || t.layerCacheHit[2]) ? 1 : 0,
+                      m_layerPipeline.layerImage(0).width, m_layerPipeline.layerImage(0).height,
+                      m_layerPipeline.layerImage(1).width, m_layerPipeline.layerImage(1).height,
+                      m_layerPipeline.layerImage(2).width, m_layerPipeline.layerImage(2).height);
         }
-        const matrixrain::Image& img = m_layerPipeline.combinedAtlasImage();
-        uploadImageToTexture(img);
-        // Keep the single-layer m_atlas in sync (used as the primary sim's
-        // AtlasView for char grid sizing + brightness map). UCR3 does the
-        // same — see matrixrain.cpp:358 (m_sim.initStreams(... m_atlas)).
-        bool fontOk = m_atlas.loadFont("cjk",  m_fontPath);
-        fontOk      = m_atlas.loadFont("mono", m_fontPath) && fontOk;
-        if (fontOk) {
-            matrixrain::AtlasBuilder::buildSingle(m_atlas, in, m_atlasCacheDir);
-        }
-        kodi::Log(ADDON_LOG_INFO,
-                  "matrixrain: layer atlas built (mode=%s totalMs=%lld cacheHit far/mid/near=%d/%d/%d)",
-                  in.colorMode.c_str(), static_cast<long long>(t.totalMs),
-                  (t.cacheHit || t.layerCacheHit[0]) ? 1 : 0, (t.cacheHit || t.layerCacheHit[1]) ? 1 : 0,
-                  (t.cacheHit || t.layerCacheHit[2]) ? 1 : 0);
         m_haveAtlas = true;
         return true;
     }
 
     // Single-layer path.
-    bool fontOk = m_atlas.loadFont("cjk",  m_fontPath);
-    fontOk      = m_atlas.loadFont("mono", m_fontPath) && fontOk;
-    if (!fontOk) {
-        kodi::Log(ADDON_LOG_ERROR, "matrixrain: failed to load font %s",
-                  m_fontPath.c_str());
-        return false;
-    }
-
-    matrixrain::AtlasBuildResult r =
-        matrixrain::AtlasBuilder::buildSingle(m_atlas, in, m_atlasCacheDir);
-    if (!m_atlas.isBuilt()) return false;
-
-    uploadImageToTexture(m_atlas.image());
-    kodi::Log(ADDON_LOG_INFO,
-              "matrixrain: atlas built (mode=%s charset=%s size=%d cacheHit=%d total=%lldms variants=%d)",
-              in.colorMode.c_str(), in.charset.c_str(), in.fontSize,
-              r.cacheHit ? 1 : 0,
-              static_cast<long long>(r.totalMs),
-              m_atlas.colorVariants());
+    if (!buildSingleAtlas(in, true)) return false;
     m_haveAtlas = true;
     return true;
 }
@@ -584,8 +623,9 @@ void CMatrixRainScreensaver::Render() {
     const int glowFade = std::clamp(m_config->glowFade(), 0, 100);
 
     // 4. Count + size geometry, depending on render path.
+    const bool layered = m_layerPipeline.enabled() && m_layerPipeline.atlasReady();
     int n = 0;
-    if (m_layerPipeline.enabled() && m_layerPipeline.atlasReady()) {
+    if (layered) {
         // also builds the occluder masks renderAll reads (nearer Rain layers hide what is behind them)
         n = m_layerPipeline.countVisibleQuads(glowFade, m_sortOrder);
     } else {
@@ -602,7 +642,7 @@ void CMatrixRainScreensaver::Render() {
 
     int vi = 0;
     int ii = 0;
-    if (m_layerPipeline.enabled() && m_layerPipeline.atlasReady()) {
+    if (layered) {
         m_layerPipeline.renderAll(
             m_verts.data(), m_indices.data(), vi, ii,
             static_cast<float>(Width()), static_cast<float>(Height()),
@@ -641,7 +681,6 @@ void CMatrixRainScreensaver::Render() {
                 static_cast<float>(Width()),
                 static_cast<float>(Height()));
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, m_atlasTex);
     glUniform1i(m_locAtlas, 0);
 
     glEnable(GL_BLEND);
@@ -670,7 +709,17 @@ void CMatrixRainScreensaver::Render() {
                  static_cast<GLsizeiptr>(ii * sizeof(uint16_t)),
                  m_indices.data(), GL_STREAM_DRAW);
 
-    glDrawElements(GL_TRIANGLES, ii, GL_UNSIGNED_SHORT, nullptr);
+    if (layered) {
+        // One draw per layer range, in the pipeline's order (far, mid, near, mid overlays), each with its texture
+        for (const auto& r : m_layerPipeline.lastFrameRanges()) {
+            glBindTexture(GL_TEXTURE_2D, m_layerTex[r.layer]);
+            glDrawElements(GL_TRIANGLES, r.indexCount, GL_UNSIGNED_SHORT,
+                           reinterpret_cast<const void*>(static_cast<uintptr_t>(r.firstIndex) * sizeof(uint16_t)));
+        }
+    } else {
+        glBindTexture(GL_TEXTURE_2D, m_atlasTex);
+        glDrawElements(GL_TRIANGLES, ii, GL_UNSIGNED_SHORT, nullptr);
+    }
 
     glDisableVertexAttribArray(static_cast<GLuint>(m_attrPos));
     glDisableVertexAttribArray(static_cast<GLuint>(m_attrUV));

@@ -57,16 +57,11 @@ class GlyphAtlas {
                int maxTextureSize = 0, int glyphSpacingPct = 85);
 
     // Same metadata as build() but skips raster -- used on the cache-hit path
-    // where the combined atlas image is loaded from a .atlas binary.
+    // where the atlas image is loaded from a .atlas binary.
     void buildMetricsOnly(Color color, std::string_view colorMode,
                           int fontSize, std::string_view charset, float fadeRate,
                           bool depthEnabled = false, int depthIntensity = 50,
                           int maxTextureSize = 0, int glyphSpacingPct = 85);
-
-    // Multi-layer atlas compositing: shift this layer's UVs into a combined texture.
-    // Mutates the internal UV table in place (AtlasView previously returned remains
-    // valid; pointer stability is guaranteed -- only element values change).
-    void remapUVs(int yPixelOffset, int combinedW, int combinedH);
 
     // Disk cache I/O. Format version 2: a fixed header (magic "MRAT", version, atlas and cell sizes, glyph count,
     // brightness levels, colour variants, depth and message offsets) + pixels[]. saveToFile writes through a

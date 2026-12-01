@@ -11,6 +11,7 @@
 
 #include "matrixrain/AtlasBuilder.h"
 #include "matrixrain/GlyphAtlas.h"
+#include "matrixrain/LayerPipeline.h"
 
 #include <chrono>
 #include <cstdint>
@@ -279,5 +280,30 @@ TEST_CASE(bundledFontHasEveryGlyph) {
             if (ink == 0) blank += " " + std::to_string(g);
         }
         CHECK_MSG(blank.empty(), std::string(charset) + ": glyphs without ink:" + blank);
+    }
+}
+
+// The black-screen bug (1.1.0 and before): with Rain layers on, the three layer atlases were stacked into one texture
+// up to 4092 x 10848 in the multi-hue modes. Each layer is now its own texture: every layer image must fit the GPU
+// limit on its own, in every multi-hue mode, at small to large font sizes, with and without Color layers.
+TEST_CASE(multiHueLayerImagesFitTheGpu) {
+    for (const char* mode : {"rainbow", "rainbow_gradient", "neon", "green"}) {
+        for (int font : {16, 28, 40, 64}) {
+            for (bool depth : {false, true}) {
+                matrixrain::LayerPipeline pipe;
+                pipe.setEnabled(true);
+                CHECK(pipe.loadFont("cjk", kFont) && pipe.loadFont("mono", kFont));
+                AtlasInputs in = tvInputs(mode, font, 100);
+                in.depthEnabled = depth;
+                matrixrain::BuildTimings t;
+                pipe.build(in, t);
+                for (int i = 0; i < matrixrain::LayerPipeline::LAYER_COUNT; ++i) {
+                    const auto& img = pipe.layerImage(i);
+                    CHECK_MSG(!img.empty() && img.width <= 4096 && img.height <= 4096,
+                              std::string(mode) + " font " + std::to_string(font) + " layer " + std::to_string(i) +
+                                  ": " + std::to_string(img.width) + "x" + std::to_string(img.height));
+                }
+            }
+        }
     }
 }

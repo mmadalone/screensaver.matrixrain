@@ -765,3 +765,49 @@ TEST_CASE(tapSpawn_framesHoldWithTapStreamsInFlight) {
     CHECK(framesWithTapStreams > 40);
     CHECK(most <= 15);
 }
+
+// One texture per layer (1.1.1): renderAll reports index ranges in draw order (far, mid, near, mid overlays), each
+// covering only its layer's quads, together every emitted index once; UVs stay in each layer's own atlas.
+TEST_CASE(layerDrawRangesCoverTheFrame) {
+    const AtlasInputs in = pipelineInputs("katakana", 16, true);
+    RainSimulation primary;
+    setupPrimary(primary, in, 1.5f, 83);
+    primary.setGlitch(true);
+    primary.setGlitchDirection(true);
+    primary.setGlitchDirRate(100);
+    primary.setMessagesEnabled(true);
+    primary.setMessages(U"WAKE UP NEO");
+    primary.setMessageInterval(1);
+    LayerPipeline pipe;
+    setupPipeline(pipe, primary, in);
+    int framesWithOverlays = 0;
+    for (int t = 1; t <= 200; ++t) {
+        pipe.syncLayerConfig(primary, 50);
+        pipe.advanceTick();
+        if (t % 20 != 0) continue;
+        const LayerFrame f = renderLayerFrame(pipe, in);
+        const auto& ranges = pipe.lastFrameRanges();
+        CHECK(!ranges.empty());
+        int next = 0, lastOrder = -1;
+        for (std::size_t k = 0; k < ranges.size(); ++k) {
+            const auto& r = ranges[k];
+            CHECK_EQ(r.firstIndex, next);
+            CHECK(r.indexCount > 0 && r.indexCount % 6 == 0);
+            // draw order: far(0), mid(1), near(2), mid overlays(1 again)
+            const int order = (k > 0 && r.layer == 1 && ranges[k - 1].layer == 2) ? 3 : r.layer;
+            CHECK(order > lastOrder);
+            lastOrder = order;
+            if (order == 3) ++framesWithOverlays;
+            const GlyphAtlas& la = TestAccess::layerAtlas(pipe, r.layer);
+            for (int i = r.firstIndex; i < r.firstIndex + r.indexCount; i += 6) {
+                const auto& v0 = f.verts[f.indices[static_cast<size_t>(i)]];
+                const auto& v2 = f.verts[f.indices[static_cast<size_t>(i) + 2]];
+                CHECK_EQ(static_cast<int>(std::lround(v2.x - v0.x)), la.glyphW());  // the quad is this layer's
+                CHECK(v0.tx >= 0.0f && v0.ty >= 0.0f && v2.tx <= 1.0f + 1e-6f && v2.ty <= 1.0f + 1e-6f);
+            }
+            next += r.indexCount;
+        }
+        CHECK_EQ(next, f.ii);
+    }
+    CHECK_MSG(framesWithOverlays > 0, "no frame with mid overlays: the overlay range went untested");
+}

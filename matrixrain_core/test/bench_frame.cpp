@@ -5,7 +5,7 @@
 // a 1920x1080 screen and prints the mean and worst time per frame. Not a CTest target: a manual tool to compare
 // builds on the Raspberry Pi (no GL needed).
 //
-//   bench_frame <font.otf> [layers 0|1] [fontSize] [glyphSpacing] [density%] [frames]
+//   bench_frame <font.otf> [layers 0|1] [fontSize] [glyphSpacing] [density%] [frames] [colorMode]
 // Defaults are the Kodi box's settings: Rain layers and Color layers on, font 28, spacing 64, density 100,
 // glitch + chaos + messages + subliminals on.
 
@@ -26,7 +26,7 @@
 int main(int argc, char** argv) {
     using namespace matrixrain;
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <font.otf> [layers 0|1] [fontSize] [spacing] [density%%] [frames]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <font.otf> [layers 0|1] [fontSize] [spacing] [density%%] [frames] [colorMode]\n", argv[0]);
         return 2;
     }
     const char* font   = argv[1];
@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
 
     AtlasInputs in;
     in.color = Color{0x00, 0xFF, 0x41};
-    in.colorMode = "green";
+    in.colorMode = (argc > 7) ? argv[7] : "green";
     in.fontSize = fontSize;
     in.charset = "katakana";
     in.fadeRate = 0.85f;
