@@ -230,6 +230,10 @@ void RainSimulation::initStreams(float screenWidth, float screenHeight, const At
     // exactly the lanes that start out dry (remote 98a8597).
     m_spreadCursor = numStreams;
 
+    // Tap streams in flight end here: the list is the rain's own streams again (remote v1.6.6). Room for the most
+    // tap streams up front, so a tap never reallocates the list.
+    removeTapStreams(false);
+    m_streams.reserve(static_cast<std::size_t>(numStreams + TAP_STREAMS_MAX));
     m_streams.resize(static_cast<std::size_t>(numStreams));
     m_rainStreamCount = numStreams;
     auto total = static_cast<std::size_t>(m_gridCols) * static_cast<std::size_t>(m_gridRows);
@@ -323,6 +327,10 @@ void RainSimulation::advanceSimulation(const AtlasView& atlas) {
     for (int idx = 0; idx < isize(m_streams); ++idx) {
         auto& s = m_streams[idx];
 
+        // A tap stream is over when it has left the screen (below) or when its life runs out (further down),
+        // whichever comes first; it is not re-spawned, and is taken out of the list after this loop.
+        if (s.tapStream && !s.active) continue;
+
         if (!s.active) {
             s.pauseTicks--;
             if (s.pauseTicks <= 0) {
@@ -338,9 +346,19 @@ void RainSimulation::advanceSimulation(const AtlasView& atlas) {
             continue;
         }
 
+        // A tap stream's life counts the ticks it moves. Ticks it stands still (the stutter glitch above, a chaos
+        // Freeze) do not use it up: if they counted, a stream frozen for more ticks than it has to spare (about one
+        // grid width, for a tap at the top heading down) would end before its trail has left the screen.
+        if (s.tapStream && --s.tapTicksLeft <= 0) {
+            s.active = false;
+            continue;
+        }
+
         m_glitch.processStreamGlitches(s, ctx, atlas.glyphCount, atlas.colorVariants);
 
-        if (m_gravityMode) {
+        // Gravity mode: lerp per-stream direction toward global gravity vector. A tap stream keeps the direction the
+        // tap gave it: bent towards the rain's direction within a few ticks, it would not be seen leaving the tap.
+        if (m_gravityMode && !s.tapStream) {
             s.dxF += (m_dxF - s.dxF) * m_gravityLerpRate;
             s.dyF += (m_dyF - s.dyF) * m_gravityLerpRate;
             float len = std::sqrt(s.dxF * s.dxF + s.dyF * s.dyF);
@@ -389,11 +407,13 @@ void RainSimulation::advanceSimulation(const AtlasView& atlas) {
             }
         }
 
+        // Off-screen check: stream fully exited the grid -> deactivate and schedule respawn (a tap stream has none)
         if (isStreamOffScreen(s)) {
             s.active = false;
-            s.pauseTicks = pauseDist(m_rng);
+            if (!s.tapStream) s.pauseTicks = pauseDist(m_rng);
         }
     }
+    removeTapStreams(true);
 
     m_glitch.advanceTrails(ctx, atlas.glyphCount);
 
@@ -438,8 +458,10 @@ bool RainSimulation::setTrailLength(int t) {
     if (m_trailLength == t) return false;
     m_trailLength = t;
     std::uniform_int_distribution<int> lenDist(std::max(4, t / 2), t);
-    for (auto& s : m_streams)
-        s.trailLength = lenDist(m_rng);
+    // a tap stream keeps the length the tap's "Spawn length" gave it (remote v1.6.6)
+    for (auto& s : m_streams) {
+        if (!s.tapStream) s.trailLength = lenDist(m_rng);
+    }
     return true;
 }
 
@@ -468,6 +490,7 @@ bool RainSimulation::setDirection(std::string_view d) {
     // would interfere.
     if (!m_gravityMode) {
         for (auto& s : m_streams) {
+            if (s.tapStream) continue;  // a tap stream keeps the direction the tap gave it
             s.dx = m_dx; s.dy = m_dy;
             s.dxF = m_dxF; s.dyF = m_dyF;
         }
@@ -515,7 +538,9 @@ bool RainSimulation::setGravityMode(bool g) {
             setDirection(m_savedDirection);
             m_savedDirection.clear();
         }
+        // Reset per-stream directions to avoid residual lerp drift (tap streams keep their own)
         for (auto& s : m_streams) {
+            if (s.tapStream) continue;
             s.dxF = m_dxF;
             s.dyF = m_dyF;
             s.dx = m_dx;
@@ -707,25 +732,39 @@ void RainSimulation::tapSpawn(int col, int row, int colorVariants) {
     int tapCV = (m_depthVariantBase > 0) ? m_depthVariantBase
               : (colorVariants > 1) ? randomInt(colorVariants) : 0;
     int spawnCount = count - count / 4 + randomInt(count / 2 + 1);
+    // Remote v1.6.6: up to v1.6.5 (and the port's 1.0.0) this took one of the rain's own streams that was neither
+    // raining nor waiting to re-enter. There never is one between two ticks: a stream that stops raining waits at
+    // least 2 ticks, and the tick that ends the wait re-spawns it at once. So no tap ever started a stream. A tap
+    // now starts streams of its own.
+    spawnCount = std::min(spawnCount, TAP_STREAMS_MAX - (isize(m_streams) - m_rainStreamCount));
     for (int i = 0; i < spawnCount; ++i) {
-        for (auto& s : m_streams) {
-            if (s.active || s.pauseTicks > 0) continue;
-            const auto& d = kTapDirs[randomInt(8)];
-            s.headCol = col; s.headRow = row;
-            s.headColF = static_cast<float>(col);
-            s.headRowF = static_cast<float>(row);
-            s.dx = d[0]; s.dy = d[1];
-            s.dxF = static_cast<float>(d[0]);
-            s.dyF = static_cast<float>(d[1]);
-            s.trailLength = std::max(3, len / 2) + randomInt(len);
-            s.colorVariant = tapCV;
-            s.active = true;
-            s.stutterFrames = 0;
-            s.flashFrames = 3;
-            s.histHead = 0; s.histCount = 0;
-            s.pushHistory();
-            break;
-        }
+        StreamState s;
+        const auto& d = kTapDirs[randomInt(8)];
+        s.tapStream = true;
+        s.headCol = col; s.headRow = row;
+        s.headColF = static_cast<float>(col);
+        s.headRowF = static_cast<float>(row);
+        s.dx = d[0]; s.dy = d[1];
+        s.dxF = static_cast<float>(d[0]);
+        s.dyF = static_cast<float>(d[1]);
+        s.trailLength = std::max(3, len / 2) + randomInt(len);
+        s.colorVariant = tapCV;
+        s.active = true;
+        s.flashFrames = 3;
+        // more moves than a straight run takes from anywhere to an edge, trail included (only the ticks in which
+        // the stream moves count: see advanceSimulation)
+        s.tapTicksLeft = m_gridCols + m_gridRows + s.trailLength;
+        s.pushHistory();
+        m_streams.push_back(s);
+    }
+}
+
+// Takes tap streams out of the list: the ones that are over (finishedOnly), or all of them. They sit after the rain's
+// own streams, so those keep their places (remote v1.6.6).
+void RainSimulation::removeTapStreams(bool finishedOnly) {
+    for (int i = isize(m_streams) - 1; i >= m_rainStreamCount; --i) {
+        if (!finishedOnly || !m_streams[static_cast<std::size_t>(i)].active)
+            m_streams.erase(m_streams.begin() + i);
     }
 }
 

@@ -129,7 +129,16 @@ class RainSimulation {
     void tapWipe(int col, int row, int colorVariants);
     void tapFlash(int col, int row, int radius);
     void tapScramble(int col, int row, int radius, int glyphCount);
+    /// Start "Spawn count" streams at (col, row), each in one of the 8 directions and "Spawn length" long. They are
+    /// added at the end of the stream list as tap streams (StreamState::tapStream): they keep their own direction,
+    /// are not re-spawned, and leave the list when they have left the screen. At most TAP_STREAMS_MAX of them exist
+    /// at a time; a tap that finds the list full starts fewer. (Remote v1.6.6; up to the port's 1.0.0 this looked
+    /// for a free stream among the rain's own and never found one.)
     void tapSpawn(int col, int row, int colorVariants);
+    /// The most tap streams at a time: what one tap asks for at the highest "Spawn count" (12 - 12/4 + 12/2)
+    static constexpr int TAP_STREAMS_MAX = 15;
+    /// The rain's own streams: the first rainStreamCount() entries of streams(); tap streams come after them
+    int rainStreamCount() const { return m_rainStreamCount; }
     void tapMessage(int col, int row, int colorVariants, float colSp, float rowSp,
                     int messageStepW, int messageGlyphOffset, int glyphW,
                     float screenWidth, std::string_view charset);
@@ -298,6 +307,9 @@ class RainSimulation {
     void assignDepthColorVariant(StreamState& s, const AtlasView& atlas);
 
  private:
+    // Takes tap streams out of the list: the ones that are over (finishedOnly), or all of them.
+    void removeTapStreams(bool finishedOnly);
+
     std::vector<StreamState> m_streams;
     std::vector<int> m_charGrid;
     std::vector<int> m_cellAge;
