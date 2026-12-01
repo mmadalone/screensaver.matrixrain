@@ -307,6 +307,8 @@ bool GlyphAtlas::layout(Color color, std::string_view colorMode, int fontSize, s
         return false;
     }
 
+    setInkMetrics(chars, msgGlyphCount);
+
     m_atlasW = totalGlyphs * m_glyphW;
     m_atlasH = rows * m_glyphH;
 
@@ -339,6 +341,31 @@ bool GlyphAtlas::layout(Color color, std::string_view colorMode, int fontSize, s
 
     if (colorsOut != nullptr) *colorsOut = std::move(colors);
     return true;
+}
+
+void GlyphAtlas::setInkMetrics(const std::u32string& chars, int msgGlyphCount) {
+    // No measured ink box (the remote found ARM font metrics unreliable), so the ink uses the spacing ratios: full
+    // width (kana) and half width (ASCII: Latin letters and digits), both GRID_STEP_RATIO tall. Port: of the size the
+    // glyphs are rasterised at (smaller than the font size when the texture clamp shrank the cells), and clamped to
+    // the cell. Glyph spacing does not change the ink, only where the cells sit.
+    const float em = static_cast<float>(m_rasterFontSize);
+    const float cellW = static_cast<float>(m_glyphW), cellH = static_cast<float>(m_glyphH);
+    m_inkSizeFull = InkSize{std::min(em * GRID_STEP_RATIO, cellW), std::min(em * GRID_STEP_RATIO, cellH)};
+    m_inkSizeHalf = InkSize{std::min(em * MESSAGE_STEP_RATIO, cellW), std::min(em * GRID_STEP_RATIO, cellH)};
+    // Width class per glyph, by its character (East Asian Width: ASCII is narrow, kana are wide): every glyph of the
+    // ascii, binary and digits charsets and katakana's ten digits are half width, and so are the appended message
+    // glyphs (CHARS_MESSAGE is all ASCII).
+    m_halfWidth.assign(chars.size() + static_cast<std::size_t>(msgGlyphCount), 0);
+    for (std::size_t g = 0; g < chars.size(); ++g) m_halfWidth[g] = (chars[g] < 0x80) ? 1 : 0;
+    for (std::size_t g = chars.size(); g < m_halfWidth.size(); ++g) m_halfWidth[g] = 1;
+    // The inkless glyph: a space in the main charset (none today), else the appended message space, which
+    // MessageEngine writes into charGrid for a ' ' in a message.
+    const auto sp = chars.find(U' ');
+    m_blankGlyph = (sp != std::u32string::npos) ? static_cast<int>(sp) : -1;
+    if (m_blankGlyph < 0 && msgGlyphCount > 0) {
+        const auto msp = CHARS_MESSAGE.find(U' ');
+        if (msp != std::u32string::npos) m_blankGlyph = m_messageGlyphOffset + static_cast<int>(msp);
+    }
 }
 
 void GlyphAtlas::build(Color color, std::string_view colorMode,

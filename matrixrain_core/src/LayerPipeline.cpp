@@ -38,6 +38,78 @@ uint32_t scaleVertexColor(uint32_t c, float mul) {
            (static_cast<uint32_t>(b) <<  8) | 0xFFu;
 }
 
+// --- trailLook: one trail character's brightness, shared by count and render (remote 641f5c6) ---
+
+// A layer's inputs to trailLook, read once per layer per pass.
+struct TrailLookInputs {
+    const std::vector<int>& bmap;           // GlyphAtlas::brightnessMap
+    const std::vector<int>& glitchBright;   // per cell, -1 = no override
+    const std::vector<int>& messageBright;  // per cell, > 0 = message flash
+    int  blevels;
+    bool glow;
+    bool invertTrail;
+    bool messagePulse;
+    bool depthOn;
+};
+
+TrailLookInputs trailLookInputs(const RainSimulation& sim, const GlyphAtlas& atlas) {
+    return {atlas.brightnessMap(), sim.glitchBright(), sim.messageBright(), atlas.brightnessLevels(),
+            sim.glow(), sim.invertTrail(), sim.messagePulse(), sim.depthEnabled()};
+}
+
+// Trail step `step` of stream s at cell cellIdx (= c * gridRows + r):
+//   fadeLevel  trail-fade level after head glow, flash, glitch and message overrides (0 = brightest);
+//              what the occlusion compares with its maxLevel, the same in every colour mode
+//   drawLevel  the atlas level drawn: fadeLevel after the Color-layers grading (== fadeLevel without it)
+//   shifted    Color layers far band: drawn LAYER_FAR_BAND_SHIFT column spacings right of the cell
+struct TrailLook {
+    int  fadeLevel;
+    int  drawLevel;
+    bool shifted;
+};
+
+TrailLook trailLook(const StreamState& s, int step, int cellIdx, const TrailLookInputs& in) {
+    const int dist = SimContext::trailDist(step, s.trailLength, in.invertTrail);
+    int bright = (dist < static_cast<int>(in.bmap.size())) ? in.bmap[static_cast<size_t>(dist)] : in.blevels - 1;
+    if (dist == 0 && in.glow) bright = 0;
+
+    if (s.flashFrames > 0) {
+        bright = 0;
+    } else if (cellIdx >= 0 && cellIdx < static_cast<int>(in.glitchBright.size()) &&
+               in.glitchBright[static_cast<size_t>(cellIdx)] >= 0) {
+        bright = in.glitchBright[static_cast<size_t>(cellIdx)];
+    }
+
+    if (cellIdx >= 0 && cellIdx < static_cast<int>(in.messageBright.size()) &&
+        in.messageBright[static_cast<size_t>(cellIdx)] > 0) {
+        bright = (in.messagePulse && (in.messageBright[static_cast<size_t>(cellIdx)] % 4 < 2))
+               ? std::min(2, in.blevels - 1) : 0;
+    }
+
+    TrailLook look{bright, bright, false};
+    if (in.depthOn) {
+        // Color layers: the far band is shifted off-grid with a brightness floor and a gentler fade, the near
+        // band fades steeper
+        if (s.depthFactor < 0.93f) {
+            look.shifted = true;
+            const int minBright = in.blevels * 2 / 5;
+            bright = std::max(bright, minBright);
+        }
+        float fadeMod = 1.0f;
+        if (s.depthFactor < 0.93f) fadeMod = 0.7f;
+        else if (s.depthFactor > 1.07f) fadeMod = 1.3f;
+        look.drawLevel = std::clamp(static_cast<int>(static_cast<float>(bright) * fadeMod), 0, in.blevels - 1);
+    }
+    return look;
+}
+
+// Index of the trail character's UV rect: glyph x brightness levels x colour variants (glyphUVs layout).
+int trailUvIndex(int glyphIdx, int colorVariant, int level, const GlyphAtlas& atlas) {
+    const int blevels = atlas.brightnessLevels();
+    const int cv = std::min(colorVariant, std::max(0, atlas.colorVariants() - 1));
+    return glyphIdx * blevels * atlas.colorVariants() + cv * blevels + level;
+}
+
 }  // namespace
 
 LayerPipeline::LayerPipeline() = default;
@@ -299,12 +371,40 @@ void LayerPipeline::initAllLayers(float width, float height) {
         const int cells = m_layers[i].sim.gridCols() * m_layers[i].sim.gridRows();
         m_layers[i].cellDrawn.assign(static_cast<size_t>(std::max(0, cells)), 0);
     }
+    configureOcclusion(width, height);
 }
 
-int LayerPipeline::countVisibleQuads(int glowFade) {
+LayerOcclusion::Facts LayerPipeline::occlusionFacts() const {
+    LayerOcclusion::Facts facts;
+    for (int i = 0; i < LAYER_COUNT; ++i) {
+        const GlyphAtlas& la = m_layers[i].atlas;
+        facts[static_cast<size_t>(i)] = {m_layers[i].sim.gridCols(), m_layers[i].sim.gridRows(), la.glyphW(),
+                                         la.glyphH(), {la.inkSize(false).w, la.inkSize(true).w},
+                                         la.inkSize(false).h, la.brightnessLevels()};
+    }
+    return facts;
+}
+
+void LayerPipeline::configureOcclusion(float width, float height) {
+    m_occlusion.configure(width, height, occlusionFacts(), m_occluderMinBrightness);
+}
+
+void LayerPipeline::ensureOcclusion(float width, float height) {
+    if (!m_occlusion.matches(width, height, occlusionFacts())) configureOcclusion(width, height);
+}
+
+int LayerPipeline::countVisibleQuads(int glowFade, std::vector<int>& sortScratch) {
     int totalQuads = 0;
 
-    for (int li = 0; li < LAYER_COUNT; ++li) {
+    // Occluder masks for this frame. The grids and atlases only change in initAllLayers, which configures the
+    // occlusion; reconfiguring here keeps the masks matching the grids even if one changed without it.
+    ensureOcclusion(static_cast<float>(m_occlusion.width()), static_cast<float>(m_occlusion.height()));
+    m_occlusion.beginFrame();
+
+    // Near first: the near occluders are all marked before a mid character asks whether one hides it (a hidden mid
+    // character is not drawn, so it does not occlude). The total is a sum of per-layer counts: the order changes
+    // nothing.
+    for (int li = LAYER_COUNT - 1; li >= 0; --li) {
         RainSimulation& ls = m_layers[li].sim;
         const int gridCols = ls.gridCols();
         const int gridRows = ls.gridRows();
@@ -315,7 +415,9 @@ int LayerPipeline::countVisibleQuads(int glowFade) {
         const int cellCount = gridCols * gridRows;
         m_layers[li].cellDrawn.assign(static_cast<size_t>(std::max(0, cellCount)), 0);
 
-        std::vector<int> order(streams.size());
+        // Sort streams by depthFactor ascending (shared scratch buffer: no per-frame allocation)
+        auto& order = sortScratch;
+        order.resize(streams.size());
         std::iota(order.begin(), order.end(), 0);
         if (depthOn) {
             std::sort(order.begin(), order.end(), [&streams](int a, int b) {
@@ -323,6 +425,14 @@ int LayerPipeline::countVisibleQuads(int glowFade) {
                      < streams[static_cast<size_t>(b)].depthFactor;
             });
         }
+
+        // Occluders (mid and near): trail characters the renderer will draw with a real glyph, lit enough, that no
+        // nearer occluder hides
+        const int maxOccluderLevel = m_occlusion.maxLevel(li);
+        const TrailLookInputs lookIn = trailLookInputs(ls, la);
+        const auto& charGrid = ls.charGrid();
+        const int blankGlyph = la.blankGlyph();
+        const int uvCount = static_cast<int>(la.glyphUVs().size());
 
         for (int si : order) {
             const auto& s = streams[static_cast<size_t>(si)];
@@ -337,6 +447,17 @@ int LayerPipeline::countVisibleQuads(int glowFade) {
                 if (m_layers[li].cellDrawn[static_cast<size_t>(cellIdx)] >= prio) continue;
                 m_layers[li].cellDrawn[static_cast<size_t>(cellIdx)] = prio;
                 ++totalQuads;
+
+                // After the claim, with the trail renderer's checks: only a drawn character occludes
+                if (maxOccluderLevel < 0 || cellIdx >= static_cast<int>(charGrid.size())) continue;
+                const int glyphIdx = charGrid[static_cast<size_t>(cellIdx)];
+                if (glyphIdx < 0 || glyphIdx == blankGlyph) continue;
+                const TrailLook look = trailLook(s, step, cellIdx, lookIn);
+                if (look.fadeLevel > maxOccluderLevel) continue;
+                const int uvIdx = trailUvIndex(glyphIdx, s.colorVariant, look.drawLevel, la);
+                if (uvIdx < 0 || uvIdx >= uvCount) continue;
+                if (m_occlusion.isCellHidden(li, c, r, look.shifted)) continue;
+                m_occlusion.markOccluder(li, c, r, look.shifted, la.isHalfWidth(glyphIdx));
             }
         }
 
@@ -375,6 +496,9 @@ int LayerPipeline::countVisibleQuads(int glowFade) {
         }
     }
 
+    // Over the quad cap, emitQuad drops the frame's last quads (near trails first), occluders included: such a frame
+    // hides nothing, so nothing vanishes behind a character that is not drawn.
+    if (totalQuads > MAX_EMIT_VERTICES / 4) m_occlusion.endFrame();
     return totalQuads;
 }
 
@@ -390,6 +514,9 @@ void LayerPipeline::renderAll(MatrixRainVertex* verts, uint16_t* ixBuf,
     for (int li = 0; li < LAYER_COUNT; ++li) {
         std::fill(m_layers[li].cellDrawn.begin(), m_layers[li].cellDrawn.end(), uint8_t{0});
     }
+    m_frameStats = OcclusionStats{};
+    // The screen size changed since the count's configuration: reconfigure, and this frame hides nothing.
+    ensureOcclusion(width, height);
 
     for (int li = 0; li < LAYER_COUNT; ++li) {
         renderLayerStreamTrails(li, verts, ixBuf, vi, ii,
@@ -404,6 +531,7 @@ void LayerPipeline::renderAll(MatrixRainVertex* verts, uint16_t* ixBuf,
     }
 
     renderMidInteractiveOverlays(verts, ixBuf, vi, ii, width, height, baseVertexColor);
+    m_occlusion.endFrame();
 }
 
 void LayerPipeline::renderLayerStreamTrails(int layerIdx, MatrixRainVertex* verts, uint16_t* ixBuf,
@@ -426,16 +554,12 @@ void LayerPipeline::renderLayerStreamTrails(int layerIdx, MatrixRainVertex* vert
 
     const auto& streams = ls.streams();
     const auto& charGrid = ls.charGrid();
-    const auto& glitchBright = ls.glitchBright();
-    const auto& messageBright = ls.messageBright();
-    const bool simGlow = ls.glow();
-    const bool simInvertTrail = ls.invertTrail();
-    const bool simMessagePulse = ls.messagePulse();
-    const auto& bmap = la.brightnessMap();
-    const int bmapSize = static_cast<int>(bmap.size());
-    const int blevels = la.brightnessLevels();
+    const TrailLookInputs lookIn = trailLookInputs(ls, la);
     const bool depthOn = ls.depthEnabled();
     const float brightMul = m_layers[layerIdx].brightnessMul;
+    // Far and mid characters can be hidden behind a nearer layer's lit characters (LayerOcclusion.h)
+    const bool canBeHidden = layerIdx < LAYER_COUNT - 1 && m_occlusion.active();
+    int drawn = 0, hidden = 0;
 
     auto& order = sortOrderScratch;
     order.resize(streams.size());
@@ -464,10 +588,7 @@ void LayerPipeline::renderLayerStreamTrails(int layerIdx, MatrixRainVertex* vert
 
     const auto& glyphUVs = la.glyphUVs();
     const int uvSize = static_cast<int>(glyphUVs.size());
-    const int cvariants = la.colorVariants();
     const int charGridSize = static_cast<int>(charGrid.size());
-    const int glitchBrightSize = static_cast<int>(glitchBright.size());
-    const int messageBrightSize = static_cast<int>(messageBright.size());
 
     for (int si : order) {
         const auto& s = streams[static_cast<size_t>(si)];
@@ -482,54 +603,34 @@ void LayerPipeline::renderLayerStreamTrails(int layerIdx, MatrixRainVertex* vert
             if (m_layers[layerIdx].cellDrawn[static_cast<size_t>(cellIdx)] >= prio) continue;
             m_layers[layerIdx].cellDrawn[static_cast<size_t>(cellIdx)] = prio;
 
-            const int dist = SimContext::trailDist(step, s.trailLength, simInvertTrail);
-            int bright = (dist < bmapSize) ? bmap[static_cast<size_t>(dist)] : (blevels - 1);
-            if (dist == 0 && simGlow) bright = 0;
-
-            if (s.flashFrames > 0) {
-                bright = 0;
-            } else {
-                if (cellIdx >= 0 && cellIdx < glitchBrightSize
-                    && glitchBright[static_cast<size_t>(cellIdx)] >= 0) {
-                    bright = glitchBright[static_cast<size_t>(cellIdx)];
-                }
-            }
-
-            if (cellIdx >= 0 && cellIdx < messageBrightSize
-                && messageBright[static_cast<size_t>(cellIdx)] > 0) {
-                bright = (simMessagePulse && (messageBright[static_cast<size_t>(cellIdx)] % 4 < 2))
-                       ? std::min(2, blevels - 1)
-                       : 0;
-            }
-
+            // Brightness (head glow, flash, glitch, message, Color-layers grading) and the far-band shift
+            const TrailLook look = trailLook(s, step, cellIdx, lookIn);
             float cx = static_cast<float>(c) * colSp;
             const float cy = static_cast<float>(r) * rowSp;
-            if (depthOn) {
-                if (s.depthFactor < 0.93f) cx += colSp * 0.35f;
-                if (s.depthFactor < 0.93f) {
-                    const int minBright = blevels * 2 / 5;
-                    bright = std::max(bright, minBright);
-                }
-                float fadeMod = 1.0f;
-                if (s.depthFactor < 0.93f) fadeMod = 0.7f;
-                else if (s.depthFactor > 1.07f) fadeMod = 1.3f;
-                bright = std::clamp(static_cast<int>(bright * fadeMod), 0, blevels - 1);
-            }
+            if (look.shifted) cx += colSp * LAYER_FAR_BAND_SHIFT;
 
             if (cellIdx < 0 || cellIdx >= charGridSize) continue;
             const int glyphIdx = charGrid[static_cast<size_t>(cellIdx)];
             if (glyphIdx < 0) continue;
-            const int cv = std::min(s.colorVariant, std::max(0, cvariants - 1));
-            const int uvIdx = glyphIdx * blevels * cvariants + cv * blevels + bright;
+            const int uvIdx = trailUvIndex(glyphIdx, s.colorVariant, look.drawLevel, la);
             if (uvIdx < 0 || uvIdx >= uvSize) continue;
+            // After the claim and the glyph checks, so the residual pass never fills a hidden trail cell
+            if (canBeHidden && m_occlusion.isHidden(layerIdx, cx + gw * 0.5f, cy + gh * 0.5f)) {
+                ++hidden;
+                continue;
+            }
 
             const UVRect& uv = glyphUVs[static_cast<size_t>(uvIdx)];
+            const int viBefore = vi;
             emitQuad(verts, ixBuf, vi, ii,
                      cx, cy, gw, gh,
                      uv.x, uv.y, uv.x + uv.w, uv.y + uv.h,
                      streamColors[static_cast<size_t>(si)]);
+            if (vi > viBefore) ++drawn;  // the quad cap drops it otherwise
         }
     }
+    m_frameStats.drawn[layerIdx] += drawn;
+    m_frameStats.hidden[layerIdx] += hidden;
 }
 
 void LayerPipeline::renderLayerResidualCells(int layerIdx, MatrixRainVertex* verts, uint16_t* ixBuf,
@@ -565,6 +666,10 @@ void LayerPipeline::renderLayerResidualCells(int layerIdx, MatrixRainVertex* ver
     const int cellAgeSize = static_cast<int>(cellAge.size());
     const int charGridSize = static_cast<int>(charGrid.size());
 
+    // Residual glow can be hidden behind a nearer layer's lit characters, but never hides anything
+    const bool canBeHidden = layerIdx < LAYER_COUNT - 1 && m_occlusion.active();
+    int drawn = 0, hidden = 0;
+
     for (int idx = 0; idx < cellAgeSize; ++idx) {
         if (m_layers[layerIdx].cellDrawn[static_cast<size_t>(idx)] > 0) continue;
         const int age = cellAge[static_cast<size_t>(idx)];
@@ -582,13 +687,22 @@ void LayerPipeline::renderLayerResidualCells(int layerIdx, MatrixRainVertex* ver
         const int baseCV = la.hasDepthVariants() ? la.depthVariantBase() : 0;
         const int uvIdx = glyphIdx * blevels * cvariants + baseCV * blevels + bright;
         if (uvIdx < 0 || uvIdx >= uvSize) continue;
+        const float x = static_cast<float>(c) * colSp, y = static_cast<float>(r) * rowSp;
+        if (canBeHidden && m_occlusion.isHidden(layerIdx, x + gw * 0.5f, y + gh * 0.5f)) {
+            ++hidden;
+            continue;
+        }
 
         const UVRect& uv = glyphUVs[static_cast<size_t>(uvIdx)];
+        const int viBefore = vi;
         emitQuad(verts, ixBuf, vi, ii,
-                 static_cast<float>(c) * colSp, static_cast<float>(r) * rowSp, gw, gh,
+                 x, y, gw, gh,
                  uv.x, uv.y, uv.x + uv.w, uv.y + uv.h,
                  residualColor);
+        if (vi > viBefore) ++drawn;  // the quad cap drops it otherwise
     }
+    m_frameStats.drawn[layerIdx] += drawn;
+    m_frameStats.hidden[layerIdx] += hidden;
 }
 
 void LayerPipeline::renderMidInteractiveOverlays(MatrixRainVertex* verts, uint16_t* ixBuf,

@@ -613,7 +613,8 @@ void CMatrixRainScreensaver::Render() {
     // 4. Count + size geometry, depending on render path.
     int n = 0;
     if (m_layerPipeline.enabled() && m_layerPipeline.atlasReady()) {
-        n = m_layerPipeline.countVisibleQuads(glowFade);
+        // also builds the occluder masks renderAll reads (nearer Rain layers hide what is behind them)
+        n = m_layerPipeline.countVisibleQuads(glowFade, m_sortOrder);
     } else {
         n = m_renderer.countVisibleQuads(
                 m_sim, m_atlas.view(), m_cellDrawn, m_sortOrder, glowFade);

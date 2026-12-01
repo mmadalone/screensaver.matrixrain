@@ -22,6 +22,12 @@
 
 namespace matrixrain {
 
+// Approximate ink box of a glyph, in pixels (see GlyphAtlas::inkSize).
+struct InkSize {
+    float w{0.0f};
+    float h{0.0f};
+};
+
 class GlyphAtlas {
  public:
     GlyphAtlas();
@@ -81,6 +87,20 @@ class GlyphAtlas {
     const std::string& builtKey() const noexcept { return m_builtKey; }
     void setBuiltKey(std::string key) { m_builtKey = std::move(key); }
 
+    // Approximate ink box of a glyph, centred in its glyphW x glyphH quad: 0.85 x 0.85 em for a full-width glyph
+    // (kana), 0.55 x 0.85 em for a half-width one (see isHalfWidth). Remote 641f5c6. The em is the size the glyphs
+    // are rasterised at (rasterFontSize), and the box is never larger than the cell.
+    InkSize inkSize(bool halfWidth) const noexcept { return halfWidth ? m_inkSizeHalf : m_inkSizeFull; }
+    // Width class of glyph glyphIdx: true (half width) for ASCII glyphs, i.e. every glyph of the ascii, binary and
+    // digits charsets, katakana's ten digits and the appended message glyphs; false for kana and for an index
+    // outside the atlas. A per-atlas table built with the layout: lookups never allocate.
+    bool isHalfWidth(int glyphIdx) const noexcept {
+        return glyphIdx >= 0 && glyphIdx < static_cast<int>(m_halfWidth.size()) &&
+               m_halfWidth[static_cast<std::size_t>(glyphIdx)] != 0;
+    }
+    // Index of the inkless glyph (the message charset's space), or -1 when the atlas has none.
+    int blankGlyph() const noexcept { return m_blankGlyph; }
+
     // The font size the glyphs are rasterised at: the requested size, or less when the GPU texture-size clamp
     // shrank the cells.
     int rasterFontSize() const noexcept { return m_rasterFontSize; }
@@ -119,10 +139,18 @@ class GlyphAtlas {
     bool layout(Color color, std::string_view colorMode, int fontSize, std::string_view charset, float fadeRate,
                 bool depthEnabled, int maxTextureSize, int glyphSpacingPct, std::vector<Color>* colorsOut);
 
+    // inkSize, the width classes and blankGlyph (remote 641f5c6 setInkMetrics); called by layout() once the cell,
+    // the raster font size and m_messageGlyphOffset are set.
+    void setInkMetrics(const std::u32string& chars, int msgGlyphCount);
+
     struct Impl;
     std::unique_ptr<Impl> m_impl;
     std::string m_builtKey;
     int m_rasterFontSize{0};
+    InkSize m_inkSizeFull;
+    InkSize m_inkSizeHalf;
+    std::vector<uint8_t> m_halfWidth;  // per glyph (main + message glyphs): 1 = half width
+    int m_blankGlyph{-1};
 
     Image m_image;
     std::vector<UVRect> m_glyphUVs;

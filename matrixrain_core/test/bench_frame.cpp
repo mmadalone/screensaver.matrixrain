@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
             pipe.advanceTick();
         }
         sim.advanceSimulation(atlas.view());
-        int n = layers ? pipe.countVisibleQuads(50)
+        int n = layers ? pipe.countVisibleQuads(50, sortOrder)
                        : renderer.countVisibleQuads(sim, atlas.view(), cellDrawn, sortOrder, 50);
         n = std::min(n, MAX_EMIT_VERTICES / 4);
         if (static_cast<int>(verts.size()) < n * 4) verts.resize(static_cast<std::size_t>(n) * 4);

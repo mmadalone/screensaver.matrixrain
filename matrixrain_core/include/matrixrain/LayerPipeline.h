@@ -11,6 +11,7 @@
 
 #include "matrixrain/AtlasBuilder.h"
 #include "matrixrain/GlyphAtlas.h"
+#include "matrixrain/LayerOcclusion.h"
 #include "matrixrain/RainSimulation.h"
 #include "matrixrain/Types.h"
 #include "matrixrain/Vertex.h"
@@ -109,8 +110,22 @@ class LayerPipeline {
     void initAllLayers(float width, float height);
 
     // Counts trail + residual + glitch + message + overlay quads across 3 layers.
-    // Resets per-layer cellDrawn arrays as a side effect (renderAll relies on it).
-    int countVisibleQuads(int glowFade);
+    // Resets per-layer cellDrawn arrays as a side effect (renderAll relies on it), and builds the occluder masks
+    // renderAll reads (remote 641f5c6): call it, then renderAll, for every frame. sortScratch: a caller-owned
+    // scratch buffer, so the count does not allocate per frame.
+    int countVisibleQuads(int glowFade, std::vector<int>& sortScratch);
+
+    // Characters drawn and hidden behind a nearer layer, per layer (far, mid, near), in the last renderAll:
+    // trails and the mid residual glow. For the add-on's log.
+    struct OcclusionStats {
+        int drawn[3]{0, 0, 0};
+        int hidden[3]{0, 0, 0};
+    };
+    const OcclusionStats& lastFrameOcclusion() const noexcept { return m_frameStats; }
+    // The theta of the occlusion (OCCLUDER_MIN_TRAIL_BRIGHTNESS by default); a value above 1 switches hiding off.
+    // Takes effect at the next initAllLayers.
+    void setOccluderMinBrightness(float theta) { m_occluderMinBrightness = theta; }
+    const LayerOcclusion& occlusion() const noexcept { return m_occlusion; }
 
     // Render all 3 layers in painter's order (far -> mid -> near). Mid-layer-
     // exclusive: residual glow cells + glitch trails + message flash + message
@@ -174,6 +189,12 @@ class LayerPipeline {
                                       float width, float height,
                                       uint32_t baseVertexColor);
 
+    // Occlusion (remote 641f5c6): the layers' grid and atlas facts, configure from them, and reconfigure only when
+    // they changed.
+    LayerOcclusion::Facts occlusionFacts() const;
+    void configureOcclusion(float width, float height);
+    void ensureOcclusion(float width, float height);
+
     RainLayer    m_layers[LAYER_COUNT];
     Image        m_combinedAtlasImage;
     bool         m_enabled{false};
@@ -184,6 +205,12 @@ class LayerPipeline {
     // cross-instance persistence; this gates redundant build() calls within the
     // same instance lifetime.
     std::string  m_lastCacheKey;
+
+    LayerOcclusion m_occlusion;
+    float          m_occluderMinBrightness{OCCLUDER_MIN_TRAIL_BRIGHTNESS};
+    OcclusionStats m_frameStats;
+
+    friend struct TestAccess;  // test-only access (test/TestAccess.h); no effect on layout
 };
 
 }  // namespace matrixrain

@@ -38,6 +38,7 @@ add_library(matrixrain_core STATIC
     src/GlitchEngine.cpp
     src/GlyphAtlas.cpp
     src/GravityDirection.cpp
+    src/LayerOcclusion.cpp
     src/LayerPipeline.cpp
     src/MessageEngine.cpp
     src/Palette.cpp
