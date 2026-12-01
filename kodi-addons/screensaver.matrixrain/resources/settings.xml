@@ -20,14 +20,18 @@
               <option label="30026">rainbow</option>
               <option label="30027">rainbow_gradient</option>
               <option label="30028">neon</option>
+              <option label="30029">custom</option>
             </options>
           </constraints>
           <control type="list" format="string"/>
         </setting>
         <setting id="color" type="string" label="30012">
-          <level>1</level>
-          <default>#FF00FF41</default>
-          <control type="edit" format="string"/>
+          <level>0</level>
+          <default>FF00FF41</default>
+          <dependencies>
+            <dependency type="visible" setting="colorMode">custom</dependency>
+          </dependencies>
+          <control type="colorbutton"/>
         </setting>
       </group>
 
@@ -149,9 +153,9 @@
           <constraints>
             <options>
               <option label="30120">katakana</option>
-              <option label="30121">cjk</option>
               <option label="30122">ascii</option>
               <option label="30123">binary</option>
+              <option label="30124">digits</option>
             </options>
           </constraints>
           <control type="list" format="string"/>
@@ -198,7 +202,7 @@
         <setting id="glitchRate" type="integer" label="30212">
           <level>0</level>
           <default>20</default>
-          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>1</minimum><maximum>100</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="glitchFlash" type="boolean" label="30213">
@@ -229,14 +233,72 @@
         <setting id="glitchDirRate" type="integer" label="30218">
           <level>2</level>
           <default>20</default>
-          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>1</minimum><maximum>100</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
-        <setting id="glitchDirMask" type="integer" label="30219">
+        <setting id="glitchDirDown" type="boolean" label="30250">
           <level>2</level>
-          <default>255</default>
-          <constraints><minimum>0</minimum><maximum>255</maximum></constraints>
-          <control type="slider" format="integer"/>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirUp" type="boolean" label="30251">
+          <level>2</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirRight" type="boolean" label="30252">
+          <level>2</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirLeft" type="boolean" label="30253">
+          <level>2</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirDownRight" type="boolean" label="30254">
+          <level>2</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirDownLeft" type="boolean" label="30255">
+          <level>2</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirUpRight" type="boolean" label="30256">
+          <level>2</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="glitchDirUpLeft" type="boolean" label="30257">
+          <level>2</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="glitchDirection">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
         </setting>
         <setting id="glitchDirFade" type="integer" label="30220">
           <level>2</level>
@@ -247,13 +309,13 @@
         <setting id="glitchDirSpeed" type="integer" label="30221">
           <level>2</level>
           <default>50</default>
-          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>10</minimum><maximum>100</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="glitchDirLength" type="integer" label="30222">
           <level>2</level>
           <default>10</default>
-          <constraints><minimum>1</minimum><maximum>50</maximum></constraints>
+          <constraints><minimum>3</minimum><maximum>30</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
       </group>
@@ -267,13 +329,13 @@
         <setting id="glitchChaosFrequency" type="integer" label="30232">
           <level>1</level>
           <default>20</default>
-          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>1</minimum><maximum>100</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="glitchChaosIntensity" type="integer" label="30233">
           <level>1</level>
           <default>50</default>
-          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>1</minimum><maximum>100</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="glitchChaosSurge" type="boolean" label="30234">
@@ -299,7 +361,7 @@
         <setting id="glitchChaosSquareBurstSize" type="integer" label="30238">
           <level>2</level>
           <default>5</default>
-          <constraints><minimum>1</minimum><maximum>20</maximum></constraints>
+          <constraints><minimum>2</minimum><maximum>10</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="glitchChaosRipple" type="boolean" label="30239">
@@ -312,6 +374,15 @@
           <default>true</default>
           <control type="toggle"/>
         </setting>
+        <setting id="glitchChaosWipeSpeed" type="integer" label="30244">
+          <level>1</level>
+          <default>100</default>
+          <constraints><minimum>50</minimum><step>25</step><maximum>600</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="glitchChaosWipe">true</dependency>
+          </dependencies>
+          <control type="slider" format="percentage"/>
+        </setting>
         <setting id="glitchChaosScatter" type="boolean" label="30241">
           <level>1</level>
           <default>true</default>
@@ -320,13 +391,13 @@
         <setting id="glitchChaosScatterRate" type="integer" label="30242">
           <level>2</level>
           <default>30</default>
-          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>1</minimum><maximum>100</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="glitchChaosScatterLength" type="integer" label="30243">
           <level>2</level>
           <default>20</default>
-          <constraints><minimum>1</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>3</minimum><maximum>40</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
       </group>
@@ -340,7 +411,7 @@
         <setting id="depthIntensity" type="integer" label="30272">
           <level>1</level>
           <default>50</default>
-          <constraints><minimum>0</minimum><maximum>100</maximum></constraints>
+          <constraints><minimum>10</minimum><maximum>100</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="depthOverlay" type="boolean" label="30273">
@@ -355,6 +426,163 @@
           <level>1</level>
           <default>false</default>
           <control type="toggle"/>
+        </setting>
+      </group>
+    </category>
+
+    <!-- ============== RANDOM BURSTS (the remote's tap effects, played by themselves) ============== -->
+    <category id="bursts" label="30400" help="30401">
+      <group id="bursts-main" label="30410">
+        <setting id="burstsEnabled" type="boolean" label="30411">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="burstInterval" type="integer" label="30412">
+          <level>0</level>
+          <default>20</default>
+          <constraints><minimum>5</minimum><step>5</step><maximum>300</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="burstRandomize" type="boolean" label="30413">
+          <level>1</level>
+          <default>false</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="burstChance" type="integer" label="30414">
+          <level>1</level>
+          <default>50</default>
+          <constraints><minimum>10</minimum><step>5</step><maximum>90</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstRandomize">true</dependency>
+          </dependencies>
+          <control type="slider" format="percentage"/>
+        </setting>
+      </group>
+      <group id="bursts-effects" label="30420">
+        <setting id="burstScatter" type="boolean" label="30421">
+          <level>1</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="tapBurstCount" type="integer" label="30422">
+          <level>2</level>
+          <default>25</default>
+          <constraints><minimum>10</minimum><maximum>50</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstScatter">true</dependency>
+          </dependencies>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="tapBurstLength" type="integer" label="30423">
+          <level>2</level>
+          <default>6</default>
+          <constraints><minimum>2</minimum><maximum>15</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstScatter">true</dependency>
+          </dependencies>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="burstFlash" type="boolean" label="30424">
+          <level>1</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="burstScramble" type="boolean" label="30425">
+          <level>1</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="burstSpawn" type="boolean" label="30426">
+          <level>1</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="tapSpawnCount" type="integer" label="30427">
+          <level>2</level>
+          <default>6</default>
+          <constraints><minimum>2</minimum><maximum>12</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstSpawn">true</dependency>
+          </dependencies>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="tapSpawnLength" type="integer" label="30428">
+          <level>2</level>
+          <default>10</default>
+          <constraints><minimum>3</minimum><maximum>20</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstSpawn">true</dependency>
+          </dependencies>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="burstMessage" type="boolean" label="30429">
+          <level>1</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="burstSquare" type="boolean" label="30430">
+          <level>1</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="tapSquareBurstSize" type="integer" label="30431">
+          <level>2</level>
+          <default>5</default>
+          <constraints><minimum>2</minimum><maximum>10</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstSquare">true</dependency>
+          </dependencies>
+          <control type="slider" format="integer"/>
+        </setting>
+        <setting id="burstRipple" type="boolean" label="30432">
+          <level>1</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="burstWipe" type="boolean" label="30433">
+          <level>1</level>
+          <default>false</default>
+          <dependencies>
+            <dependency type="visible" setting="burstsEnabled">true</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="tapWipeSpeed" type="integer" label="30434">
+          <level>2</level>
+          <default>100</default>
+          <constraints><minimum>50</minimum><step>25</step><maximum>600</maximum></constraints>
+          <dependencies>
+            <dependency type="visible" setting="burstWipe">true</dependency>
+          </dependencies>
+          <control type="slider" format="percentage"/>
         </setting>
       </group>
     </category>
@@ -375,7 +603,7 @@
         <setting id="messageInterval" type="integer" label="30313">
           <level>1</level>
           <default>10</default>
-          <constraints><minimum>5</minimum><maximum>600</maximum></constraints>
+          <constraints><minimum>5</minimum><maximum>120</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="messageRandom" type="boolean" label="30314">
@@ -418,13 +646,13 @@
         <setting id="subliminalInterval" type="integer" label="30332">
           <level>2</level>
           <default>30</default>
-          <constraints><minimum>5</minimum><maximum>600</maximum></constraints>
+          <constraints><minimum>1</minimum><maximum>30</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="subliminalDuration" type="integer" label="30333">
           <level>2</level>
           <default>3</default>
-          <constraints><minimum>1</minimum><maximum>60</maximum></constraints>
+          <constraints><minimum>2</minimum><maximum>40</maximum></constraints>
           <control type="slider" format="integer"/>
         </setting>
         <setting id="subliminalStream" type="boolean" label="30334">
@@ -445,6 +673,5 @@
       </group>
     </category>
 
-    <!-- ============== KODI INPUT (NEW — Kodi-specific) ============== -->
   </section>
 </settings>

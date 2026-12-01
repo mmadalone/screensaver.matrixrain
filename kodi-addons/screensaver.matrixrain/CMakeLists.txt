@@ -72,3 +72,12 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/addon.xml.in
                ${CMAKE_CURRENT_BINARY_DIR}/addon.xml
                @ONLY)
+
+# settings.xml and the code's settings table must agree (ids, types, defaults, ranges, labels): ctest in build/
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    enable_testing()
+    add_test(NAME settings_check
+             COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/settings_check.py ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+

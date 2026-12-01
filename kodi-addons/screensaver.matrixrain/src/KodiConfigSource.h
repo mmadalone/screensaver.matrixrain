@@ -1,48 +1,63 @@
 // KodiConfigSource: IConfigSource implementation reading Kodi addon settings.
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Snapshot pattern (per PLAN.md §6 cross-thread settings handoff):
-//   - refreshFromKodi() pulls every setting via kodi::GetSettingX().
-//   - All IConfigSource getters return cached fields.
-//   - Caller (CMatrixRainScreensaver) calls refreshFromKodi() between frames
-//     when m_settingsDirty is set, under m_settingsMutex.
-//   - Slider values map: matrixSpeed/density (int 0-100) → float (/50 / /100).
+// One table (KodiConfigSource.cpp, kSettings) lists every setting the add-on reads: its id, its type, its default,
+// its range and what a change needs (a new atlas, the Rain-layers pipeline switched). refreshFromKodi() reads them all
+// with the getter of their type; apply() updates one from a SetSetting() callback the same way. Up to 1.0.0 three
+// hand-kept name lists did this and drifted apart: Glyph spacing was read as a boolean.
+//
+// The ids, types, defaults and ranges must match resources/settings.xml; tools/settings_check.py (ctest) compares them.
+//
+// Snapshot pattern (PLAN.md §6, cross-thread settings handoff): the getters return cached fields; the caller
+// (CMatrixRainScreensaver) refreshes and applies under its settings mutex.
 
 #pragma once
 
+#include "matrixrain/BurstDirector.h"
 #include "matrixrain/IConfigSource.h"
 #include "matrixrain/Types.h"
 
 #include <functional>
 #include <string>
 
+namespace kodi {
+namespace addon {
+class CSettingValue;
+}  // namespace addon
+}  // namespace kodi
+
 namespace matrix_kodi {
 
 class KodiConfigSource final : public matrixrain::IConfigSource {
 public:
+    // What a setting change needs, besides the engine fan-out every change gets.
+    enum Effect : unsigned {
+        kNone         = 0,
+        kRebuildAtlas = 1u << 0,  // the glyph images change (colour, characters, size, fade, spacing, Color layers)
+        kLayersToggle = 1u << 1,  // Rain layers switched on or off
+        kUnknown      = 1u << 7,  // not a setting of this add-on
+    };
+
     KodiConfigSource();
     ~KodiConfigSource() override = default;
 
+    // Reads every setting from Kodi.
     void refreshFromKodi();
+    // Updates one setting from a SetSetting() callback, read with the getter of its type. Returns Effect flags.
+    unsigned apply(const std::string& name, const kodi::addon::CSettingValue& value);
 
-    // Stage one setting from a SetSetting() callback. Light parser by name
-    // dispatch -- saves a full Kodi-API roundtrip on every keypress, but the
-    // next refreshFromKodi() resyncs anyway.
-    void stage(const std::string& name, int    intVal);
-    void stage(const std::string& name, bool   boolVal);
-    void stage(const std::string& name, float  floatVal);
-    void stage(const std::string& name, const std::string& strVal);
+    // Number of settings in the table (for logging).
+    static int settingCount();
 
     // ----- IConfigSource overrides -----
-    matrixrain::Color color()      const override { return m_color; }
+    matrixrain::Color color()      const override { return parseColor(m_color); }
     std::string       colorMode()  const override { return m_colorMode; }
     int               fontSize()   const override { return m_fontSize; }
-    std::string       charset()    const override { return m_charset; }
+    std::string       charset()    const override { return m_charset == "cjk" ? std::string("katakana") : m_charset; }
     int               fadeRate()   const override { return m_fadeRate; }
-    int               glyphSpacing() const { return m_glyphSpacing; }  // 30..100; non-virtual, Kodi-only
 
-    float       speed()         const override { return m_speed; }
-    float       density()       const override { return m_density; }
+    float       speed()         const override { return static_cast<float>(m_matrixSpeed) / 50.0f; }   // 50 -> 1.0
+    float       density()       const override { return static_cast<float>(m_density) / 100.0f; }      // 70 -> 0.7
     int         trailLength()   const override { return m_trailLength; }
     bool        glow()          const override { return m_glow; }
     int         glowFade()      const override { return m_glowFade; }
@@ -62,7 +77,7 @@ public:
     bool glitchReverse()      const override { return m_glitchReverse; }
     bool glitchDirection()    const override { return m_glitchDirection; }
     int  glitchDirRate()      const override { return m_glitchDirRate; }
-    int  glitchDirMask()      const override { return m_glitchDirMask; }
+    int  glitchDirMask()      const override;  // from the eight direction switches
     int  glitchDirFade()      const override { return m_glitchDirFade; }
     int  glitchDirSpeed()     const override { return m_glitchDirSpeed; }
     int  glitchDirLength()    const override { return m_glitchDirLength; }
@@ -78,6 +93,7 @@ public:
     int  glitchChaosSquareBurstSize() const override { return m_glitchChaosSquareBurstSize; }
     bool glitchChaosRipple()        const override { return m_glitchChaosRipple; }
     bool glitchChaosWipe()          const override { return m_glitchChaosWipe; }
+    int  glitchChaosWipeSpeed()     const override { return m_glitchChaosWipeSpeed; }
     bool glitchChaosScatter()       const override { return m_glitchChaosScatter; }
     int  glitchChaosScatterRate()   const override { return m_glitchChaosScatterRate; }
     int  glitchChaosScatterLength() const override { return m_glitchChaosScatterLength; }
@@ -87,6 +103,7 @@ public:
     int  tapSpawnCount()        const override { return m_tapSpawnCount; }
     int  tapSpawnLength()       const override { return m_tapSpawnLength; }
     int  tapSquareBurstSize()   const override { return m_tapSquareBurstSize; }
+    int  tapWipeSpeed()         const override { return m_tapWipeSpeed; }
 
     bool        messagesEnabled()    const override { return m_messagesEnabled; }
     std::string messages()           const override { return m_messages; }
@@ -108,31 +125,40 @@ public:
 
     bool layersEnabled() const override { return m_layersEnabled; }
 
-    bool running()      const override { return m_running; }
-    bool displayOff()   const override { return m_displayOff; }
-
+    bool running()    const override { return m_running; }
+    bool displayOff() const override { return m_displayOff; }
     void onChanged(std::function<void()> cb) override { m_onChanged = std::move(cb); }
 
-    // Kodi-input toggles (NOT in IConfigSource — Kodi-only).
+    // ----- Kodi-only (not in IConfigSource) -----
+    int  glyphSpacing() const { return m_glyphSpacing; }  // 30..100 % of the font size
+    // Random bursts: the tap effects played by themselves (BurstDirector)
+    bool burstsEnabled()   const { return m_burstsEnabled; }
+    int  burstIntervalMs() const { return m_burstInterval * 1000; }
+    matrixrain::BurstConfig burstConfig() const;
 
     // Lifecycle setters (called by the addon shim, not by Kodi settings).
     void setRunning(bool r)    { m_running = r; }
     void setDisplayOff(bool d) { m_displayOff = d; }
 
-private:
+    // "#AARRGGBB", "AARRGGBB" (Kodi's colour picker), "#RRGGBB" or "RRGGBB"; green on anything else.
     static matrixrain::Color parseColor(const std::string& hex);
 
+    struct SettingDesc;  // KodiConfigSource.cpp
+
+private:
+    friend struct SettingTable;
+
     // Palette + glyph
-    matrixrain::Color m_color{0x00, 0xFF, 0x41};
-    std::string       m_colorMode{"green"};
-    int               m_fontSize{28};
-    std::string       m_charset{"katakana"};
-    int               m_fadeRate{88};
-    int               m_glyphSpacing{65};  // % of fontSize used for inter-cell pitch (Glyph spacing setting)
+    std::string m_colorMode{"green"};
+    std::string m_color{"FF00FF41"};  // hex, used by colour mode "custom"
+    int         m_fontSize{28};
+    std::string m_charset{"katakana"};
+    int         m_fadeRate{88};
+    int         m_glyphSpacing{65};
 
     // Motion + visual
-    float       m_speed{1.0f};
-    float       m_density{0.7f};
+    int         m_matrixSpeed{50};
+    int         m_density{70};
     int         m_trailLength{25};
     bool        m_glow{true};
     int         m_glowFade{65};
@@ -154,7 +180,7 @@ private:
     bool m_glitchReverse{false};
     bool m_glitchDirection{false};
     int  m_glitchDirRate{20};
-    int  m_glitchDirMask{255};
+    bool m_glitchDirs[8]{true, true, true, true, true, true, true, true};  // GlitchEngine order: see .cpp
     int  m_glitchDirFade{50};
     int  m_glitchDirSpeed{50};
     int  m_glitchDirLength{10};
@@ -171,21 +197,35 @@ private:
     int  m_glitchChaosSquareBurstSize{5};
     bool m_glitchChaosRipple{true};
     bool m_glitchChaosWipe{true};
+    int  m_glitchChaosWipeSpeed{100};
     bool m_glitchChaosScatter{true};
     int  m_glitchChaosScatterRate{30};
     int  m_glitchChaosScatterLength{20};
 
-    // Tap effects
-    int m_tapBurstCount{25};
-    int m_tapBurstLength{6};
-    int m_tapSpawnCount{6};
-    int m_tapSpawnLength{10};
-    int m_tapSquareBurstSize{5};
+    // Random bursts (tap effects)
+    bool m_burstsEnabled{false};
+    int  m_burstInterval{20};  // seconds
+    bool m_burstScatter{true};
+    bool m_burstFlash{true};
+    bool m_burstScramble{true};
+    bool m_burstSpawn{true};
+    bool m_burstMessage{true};
+    bool m_burstSquare{true};
+    bool m_burstRipple{true};
+    bool m_burstWipe{false};
+    bool m_burstRandomize{false};
+    int  m_burstChance{50};
+    int  m_tapBurstCount{25};
+    int  m_tapBurstLength{6};
+    int  m_tapSpawnCount{6};
+    int  m_tapSpawnLength{10};
+    int  m_tapSquareBurstSize{5};
+    int  m_tapWipeSpeed{100};
 
     // Messages + subliminal
     bool        m_messagesEnabled{false};
     std::string m_messages{"WAKE UP,FOLLOW THE WHITE RABBIT,THE MATRIX HAS YOU"};
-    int         m_messageInterval{60};
+    int         m_messageInterval{10};
     bool        m_messageRandom{false};
     std::string m_messageDirection{"horizontal-lr"};
     bool        m_messageFlash{true};
@@ -206,10 +246,8 @@ private:
     bool m_layersEnabled{false};
 
     // Lifecycle
-    bool m_running{true};
+    bool m_running{false};
     bool m_displayOff{false};
-
-    // Kodi-input toggles
 
     std::function<void()> m_onChanged;
 };

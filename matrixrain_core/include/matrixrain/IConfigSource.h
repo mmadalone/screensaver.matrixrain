@@ -74,6 +74,7 @@ class IConfigSource {
     virtual int  glitchChaosSquareBurstSize() const = 0;
     virtual bool glitchChaosRipple()        const = 0;
     virtual bool glitchChaosWipe()          const = 0;
+    virtual int  glitchChaosWipeSpeed()     const = 0;   // 50..600 % (remote 7c005e6)
     virtual bool glitchChaosScatter()       const = 0;
     virtual int  glitchChaosScatterRate()   const = 0;
     virtual int  glitchChaosScatterLength() const = 0;
@@ -84,6 +85,7 @@ class IConfigSource {
     virtual int  tapSpawnCount()        const = 0;
     virtual int  tapSpawnLength()       const = 0;
     virtual int  tapSquareBurstSize()   const = 0;
+    virtual int  tapWipeSpeed()         const = 0;   // 50..600 % (remote 7c005e6)
 
     // ── Messages + subliminal (13) ────────────────────────────────────────
     virtual bool        messagesEnabled()    const = 0;

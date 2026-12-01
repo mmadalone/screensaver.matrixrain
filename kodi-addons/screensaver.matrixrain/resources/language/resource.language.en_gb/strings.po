@@ -34,8 +34,8 @@ msgid "Colour mode"
 msgstr "Colour mode"
 
 msgctxt "#30012"
-msgid "Custom colour (hex ARGB)"
-msgstr "Custom colour (hex ARGB)"
+msgid "Custom colour"
+msgstr ""
 
 # Colour mode options
 msgctxt "#30020"
@@ -73,6 +73,10 @@ msgstr "Rainbow gradient"
 msgctxt "#30028"
 msgid "Neon"
 msgstr "Neon"
+
+msgctxt "#30029"
+msgid "Custom (colour picker)"
+msgstr ""
 
 # Motion group
 msgctxt "#30030"
@@ -199,10 +203,6 @@ msgctxt "#30120"
 msgid "Katakana (classic Matrix)"
 msgstr "Katakana (classic Matrix)"
 
-msgctxt "#30121"
-msgid "CJK (full)"
-msgstr "CJK (full)"
-
 msgctxt "#30122"
 msgid "ASCII"
 msgstr "ASCII"
@@ -210,6 +210,10 @@ msgstr "ASCII"
 msgctxt "#30123"
 msgid "Binary (0 / 1)"
 msgstr "Binary (0 / 1)"
+
+msgctxt "#30124"
+msgid "Digits (0-9)"
+msgstr ""
 
 # Effects category
 msgctxt "#30200"
@@ -256,10 +260,6 @@ msgstr "Glitch direction trails"
 msgctxt "#30218"
 msgid "Direction trail rate"
 msgstr "Direction trail rate"
-
-msgctxt "#30219"
-msgid "Direction trail mask"
-msgstr "Direction trail mask"
 
 msgctxt "#30220"
 msgid "Direction trail fade"
@@ -329,6 +329,42 @@ msgstr "Scatter rate"
 msgctxt "#30243"
 msgid "Scatter length"
 msgstr "Scatter length"
+
+msgctxt "#30244"
+msgid "Wipe speed"
+msgstr ""
+
+msgctxt "#30250"
+msgid "Trails may go: down"
+msgstr ""
+
+msgctxt "#30251"
+msgid "Trails may go: up"
+msgstr ""
+
+msgctxt "#30252"
+msgid "Trails may go: right"
+msgstr ""
+
+msgctxt "#30253"
+msgid "Trails may go: left"
+msgstr ""
+
+msgctxt "#30254"
+msgid "Trails may go: down-right"
+msgstr ""
+
+msgctxt "#30255"
+msgid "Trails may go: down-left"
+msgstr ""
+
+msgctxt "#30256"
+msgid "Trails may go: up-right"
+msgstr ""
+
+msgctxt "#30257"
+msgid "Trails may go: up-left"
+msgstr ""
 
 # Depth
 msgctxt "#30270"
@@ -447,3 +483,91 @@ msgctxt "#30336"
 msgid "Subliminal: flash"
 msgstr "Subliminal: flash"
 
+# Random bursts
+msgctxt "#30400"
+msgid "Random bursts"
+msgstr ""
+
+msgctxt "#30401"
+msgid "Tap effects of the remote, played by themselves at random spots"
+msgstr ""
+
+msgctxt "#30410"
+msgid "Random bursts"
+msgstr ""
+
+msgctxt "#30411"
+msgid "Enable random bursts"
+msgstr ""
+
+msgctxt "#30412"
+msgid "Interval (seconds)"
+msgstr ""
+
+msgctxt "#30413"
+msgid "Randomize effects"
+msgstr ""
+
+msgctxt "#30414"
+msgid "Chance per effect"
+msgstr ""
+
+msgctxt "#30420"
+msgid "Effects"
+msgstr ""
+
+msgctxt "#30421"
+msgid "Scatter burst"
+msgstr ""
+
+msgctxt "#30422"
+msgid "Scatter trail count"
+msgstr ""
+
+msgctxt "#30423"
+msgid "Scatter trail length"
+msgstr ""
+
+msgctxt "#30424"
+msgid "Flash shockwave"
+msgstr ""
+
+msgctxt "#30425"
+msgid "Character scramble"
+msgstr ""
+
+msgctxt "#30426"
+msgid "Stream spawn"
+msgstr ""
+
+msgctxt "#30427"
+msgid "Spawn count"
+msgstr ""
+
+msgctxt "#30428"
+msgid "Spawn length"
+msgstr ""
+
+msgctxt "#30429"
+msgid "Show message"
+msgstr ""
+
+msgctxt "#30430"
+msgid "Square burst"
+msgstr ""
+
+msgctxt "#30431"
+msgid "Square size"
+msgstr ""
+
+msgctxt "#30432"
+msgid "Ripple"
+msgstr ""
+
+msgctxt "#30433"
+msgid "Screen wipe"
+msgstr ""
+
+msgctxt "#30434"
+msgid "Wipe speed"
+msgstr ""

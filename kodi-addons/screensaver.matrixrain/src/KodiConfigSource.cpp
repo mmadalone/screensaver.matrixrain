@@ -6,223 +6,244 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
-#include <cstdlib>
+#include <cstring>
+#include <iterator>
 
 namespace matrix_kodi {
 
-namespace {
-// Parse "#aarrggbb" or "#rrggbb" hex color → matrixrain::Color (RGBA).
-// Falls back to green-on-black if parse fails.
-constexpr matrixrain::Color kFallbackColor{0x00, 0xFF, 0x41};
-}  // namespace
+// ---------------------------------------------------------------------------------------------------------------
+// The settings table. One row per setting of resources/settings.xml: id, type, default, range (integers), effect.
+// Keep it in step with settings.xml (tools/settings_check.py, run by ctest, compares them).
+// ---------------------------------------------------------------------------------------------------------------
 
-matrixrain::Color KodiConfigSource::parseColor(const std::string& hex) {
-    if (hex.empty() || hex[0] != '#') return kFallbackColor;
-    const std::string body = hex.substr(1);
-    if (body.size() != 6 && body.size() != 8) return kFallbackColor;
-    auto hexNibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (lc >= 'a' && lc <= 'f') return 10 + (lc - 'a');
-        return -1;
-    };
-    auto byte = [&](size_t i) -> int {
-        int hi = hexNibble(body[i]);
-        int lo = hexNibble(body[i + 1]);
-        if (hi < 0 || lo < 0) return -1;
-        return (hi << 4) | lo;
-    };
-    matrixrain::Color c;
-    if (body.size() == 8) {
-        int a = byte(0); int r = byte(2); int g = byte(4); int b = byte(6);
-        if (a < 0 || r < 0 || g < 0 || b < 0) return kFallbackColor;
-        c.a = static_cast<uint8_t>(a);
-        c.r = static_cast<uint8_t>(r);
-        c.g = static_cast<uint8_t>(g);
-        c.b = static_cast<uint8_t>(b);
-    } else {
-        int r = byte(0); int g = byte(2); int b = byte(4);
-        if (r < 0 || g < 0 || b < 0) return kFallbackColor;
-        c.a = 255;
-        c.r = static_cast<uint8_t>(r);
-        c.g = static_cast<uint8_t>(g);
-        c.b = static_cast<uint8_t>(b);
+struct KodiConfigSource::SettingDesc {
+    enum Kind : uint8_t { Int, Bool, Str };
+    const char* id;
+    Kind        kind;
+    int         defInt;   // Int: default; Bool: 0/1
+    int         minInt;   // Int only
+    int         maxInt;   // Int only
+    const char* defStr;   // Str only
+    unsigned    effect;   // Effect flags
+    int KodiConfigSource::*         intField;
+    bool KodiConfigSource::*        boolField;
+    std::string KodiConfigSource::* strField;
+    int         boolIndex;  // >= 0: element of the m_glitchDirs array instead of boolField
+};
+
+struct SettingTable {
+    using D = KodiConfigSource::SettingDesc;
+    using K = KodiConfigSource;
+    static constexpr unsigned A = K::kRebuildAtlas;
+
+    static constexpr D I(const char* id, int def, int lo, int hi, int K::*f, unsigned eff = 0) {
+        return D{id, D::Int, def, lo, hi, nullptr, eff, f, nullptr, nullptr, -1};
     }
-    return c;
+    static constexpr D B(const char* id, bool def, bool K::*f, unsigned eff = 0) {
+        return D{id, D::Bool, def ? 1 : 0, 0, 1, nullptr, eff, nullptr, f, nullptr, -1};
+    }
+    static constexpr D Dir(const char* id, int index) {  // one of the eight glitch-trail direction switches
+        return D{id, D::Bool, 1, 0, 1, nullptr, 0, nullptr, nullptr, nullptr, index};
+    }
+    static constexpr D S(const char* id, const char* def, std::string K::*f, unsigned eff = 0) {
+        return D{id, D::Str, 0, 0, 0, def, eff, nullptr, nullptr, f, -1};
+    }
+
+    // The table, defined below the struct (its helpers' default arguments need the complete struct)
+    static const D kSettings[];
+
+    static const D* find(const std::string& id);
+
+    static void setInt(K& k, const D& d, int v) { k.*(d.intField) = std::clamp(v, d.minInt, d.maxInt); }
+    static void setBool(K& k, const D& d, bool v) {
+        if (d.boolIndex >= 0) k.m_glitchDirs[d.boolIndex] = v;
+        else k.*(d.boolField) = v;
+    }
+    static void setStr(K& k, const D& d, const std::string& v) { k.*(d.strField) = v; }
+};
+
+// The ranges are the engine's: a slider never offers a value the engine would clamp (1.0.0 did).
+const SettingTable::D SettingTable::kSettings[] = {
+    // General -> Palette
+    S("colorMode", "green", &K::m_colorMode, A),
+    S("color", "FF00FF41", &K::m_color, A),
+    // General -> Motion
+    I("matrixSpeed", 50, 0, 100, &K::m_matrixSpeed),
+    I("density", 70, 0, 100, &K::m_density),
+    I("trailLength", 25, 5, 120, &K::m_trailLength),
+    B("glow", true, &K::m_glow),
+    I("glowFade", 65, 0, 100, &K::m_glowFade),
+    B("depthGlow", false, &K::m_depthGlow),
+    I("depthGlowMin", 20, 0, 100, &K::m_depthGlowMin),
+    S("direction", "down", &K::m_direction),
+    B("invertTrail", false, &K::m_invertTrail),
+    // General -> Gravity
+    B("gravityMode", false, &K::m_gravityMode),
+    I("autoRotateSpeed", 30, 10, 100, &K::m_autoRotateSpeed),
+    I("autoRotateBend", 30, 5, 100, &K::m_autoRotateBend),
+    // Glyphs
+    S("charset", "katakana", &K::m_charset, A),
+    I("fontSize", 28, 8, 64, &K::m_fontSize, A),
+    I("fadeRate", 88, 50, 99, &K::m_fadeRate, A),
+    I("glyphSpacing", 65, 30, 100, &K::m_glyphSpacing, A),
+    // Effects -> Glitch
+    B("glitch", false, &K::m_glitch),
+    I("glitchRate", 20, 1, 100, &K::m_glitchRate),
+    B("glitchFlash", true, &K::m_glitchFlash),
+    B("glitchStutter", true, &K::m_glitchStutter),
+    B("glitchReverse", false, &K::m_glitchReverse),
+    B("glitchRandomColor", false, &K::m_glitchRandomColor),
+    B("glitchDirection", false, &K::m_glitchDirection),
+    I("glitchDirRate", 20, 1, 100, &K::m_glitchDirRate),
+    // GlitchEngine's direction order (s_allDirs): down, up, right, left, down-right, down-left, up-right, up-left
+    Dir("glitchDirDown", 0),
+    Dir("glitchDirUp", 1),
+    Dir("glitchDirRight", 2),
+    Dir("glitchDirLeft", 3),
+    Dir("glitchDirDownRight", 4),
+    Dir("glitchDirDownLeft", 5),
+    Dir("glitchDirUpRight", 6),
+    Dir("glitchDirUpLeft", 7),
+    I("glitchDirFade", 50, 0, 100, &K::m_glitchDirFade),
+    I("glitchDirSpeed", 50, 10, 100, &K::m_glitchDirSpeed),
+    I("glitchDirLength", 10, 3, 30, &K::m_glitchDirLength),
+    // Effects -> Chaos
+    B("glitchChaos", false, &K::m_glitchChaos),
+    I("glitchChaosFrequency", 20, 1, 100, &K::m_glitchChaosFrequency),
+    I("glitchChaosIntensity", 50, 1, 100, &K::m_glitchChaosIntensity),
+    B("glitchChaosSurge", true, &K::m_glitchChaosSurge),
+    B("glitchChaosScramble", true, &K::m_glitchChaosScramble),
+    B("glitchChaosFreeze", true, &K::m_glitchChaosFreeze),
+    B("glitchChaosSquareBurst", true, &K::m_glitchChaosSquareBurst),
+    I("glitchChaosSquareBurstSize", 5, 2, 10, &K::m_glitchChaosSquareBurstSize),
+    B("glitchChaosRipple", true, &K::m_glitchChaosRipple),
+    B("glitchChaosWipe", true, &K::m_glitchChaosWipe),
+    I("glitchChaosWipeSpeed", 100, 50, 600, &K::m_glitchChaosWipeSpeed),
+    B("glitchChaosScatter", true, &K::m_glitchChaosScatter),
+    I("glitchChaosScatterRate", 30, 1, 100, &K::m_glitchChaosScatterRate),
+    I("glitchChaosScatterLength", 20, 3, 40, &K::m_glitchChaosScatterLength),
+    // Effects -> Random bursts
+    B("burstsEnabled", false, &K::m_burstsEnabled),
+    I("burstInterval", 20, 5, 300, &K::m_burstInterval),
+    B("burstScatter", true, &K::m_burstScatter),
+    I("tapBurstCount", 25, 10, 50, &K::m_tapBurstCount),
+    I("tapBurstLength", 6, 2, 15, &K::m_tapBurstLength),
+    B("burstFlash", true, &K::m_burstFlash),
+    B("burstScramble", true, &K::m_burstScramble),
+    B("burstSpawn", true, &K::m_burstSpawn),
+    I("tapSpawnCount", 6, 2, 12, &K::m_tapSpawnCount),
+    I("tapSpawnLength", 10, 3, 20, &K::m_tapSpawnLength),
+    B("burstMessage", true, &K::m_burstMessage),
+    B("burstSquare", true, &K::m_burstSquare),
+    I("tapSquareBurstSize", 5, 2, 10, &K::m_tapSquareBurstSize),
+    B("burstRipple", true, &K::m_burstRipple),
+    B("burstWipe", false, &K::m_burstWipe),
+    I("tapWipeSpeed", 100, 50, 600, &K::m_tapWipeSpeed),
+    B("burstRandomize", false, &K::m_burstRandomize),
+    I("burstChance", 50, 10, 90, &K::m_burstChance),
+    // Effects -> Color layers, Rain layers
+    B("depthEnabled", false, &K::m_depthEnabled, A),
+    I("depthIntensity", 50, 10, 100, &K::m_depthIntensity, A),
+    B("depthOverlay", false, &K::m_depthOverlay),
+    B("layersEnabled", false, &K::m_layersEnabled, A | K::kLayersToggle),
+    // Messages
+    B("messagesEnabled", false, &K::m_messagesEnabled),
+    S("messages", "WAKE UP,FOLLOW THE WHITE RABBIT,THE MATRIX HAS YOU", &K::m_messages),
+    I("messageInterval", 10, 5, 120, &K::m_messageInterval),
+    B("messageRandom", false, &K::m_messageRandom),
+    S("messageDirection", "horizontal-lr", &K::m_messageDirection),
+    B("messageFlash", true, &K::m_messageFlash),
+    B("messagePulse", true, &K::m_messagePulse),
+    B("subliminal", false, &K::m_subliminal),
+    I("subliminalInterval", 30, 1, 30, &K::m_subliminalInterval),
+    I("subliminalDuration", 3, 2, 40, &K::m_subliminalDuration),
+    B("subliminalStream", true, &K::m_subliminalStream),
+    B("subliminalOverlay", false, &K::m_subliminalOverlay),
+    B("subliminalFlash", true, &K::m_subliminalFlash),
+};
+
+const SettingTable::D* SettingTable::find(const std::string& id) {
+    for (const D& d : kSettings)
+        if (id == d.id) return &d;
+    return nullptr;
 }
+
+int KodiConfigSource::settingCount() { return static_cast<int>(std::size(SettingTable::kSettings)); }
 
 KodiConfigSource::KodiConfigSource() = default;
 
 void KodiConfigSource::refreshFromKodi() {
-    // Palette + glyph
-    m_colorMode = kodi::addon::GetSettingString("colorMode", "green");
-    m_color     = parseColor(kodi::addon::GetSettingString("color", "#FF00FF41"));
-    m_fontSize  = std::clamp(kodi::addon::GetSettingInt("fontSize", 28), 8, 64);
-    m_charset   = kodi::addon::GetSettingString("charset", "katakana");
-    m_fadeRate  = std::clamp(kodi::addon::GetSettingInt("fadeRate", 88), 50, 99);
-    m_glyphSpacing = std::clamp(kodi::addon::GetSettingInt("glyphSpacing", 65), 30, 100);
-
-    // Motion + visual
-    const int spdSlider = std::clamp(kodi::addon::GetSettingInt("matrixSpeed", 50), 0, 100);
-    m_speed             = static_cast<float>(spdSlider) / 50.0f;            // 50 → 1.0
-    const int denSlider = std::clamp(kodi::addon::GetSettingInt("density",     70), 0, 100);
-    m_density           = static_cast<float>(denSlider) / 100.0f;           // 70 → 0.7
-    m_trailLength       = std::clamp(kodi::addon::GetSettingInt("trailLength", 25), 5, 120);
-    m_glow              = kodi::addon::GetSettingBoolean("glow", true);
-    m_glowFade          = std::clamp(kodi::addon::GetSettingInt("glowFade", 65), 0, 100);
-    m_depthGlow         = kodi::addon::GetSettingBoolean("depthGlow", false);
-    m_depthGlowMin      = std::clamp(kodi::addon::GetSettingInt("depthGlowMin", 20), 0, 100);
-    m_direction         = kodi::addon::GetSettingString("direction", "down");
-    m_invertTrail       = kodi::addon::GetSettingBoolean("invertTrail", false);
-
-    // Gravity
-    m_gravityMode     = kodi::addon::GetSettingBoolean("gravityMode", false);
-    m_autoRotateSpeed = std::clamp(kodi::addon::GetSettingInt("autoRotateSpeed", 30), 10, 100);
-    m_autoRotateBend  = std::clamp(kodi::addon::GetSettingInt("autoRotateBend",  30), 5,  100);
-
-    // Glitch core
-    m_glitch            = kodi::addon::GetSettingBoolean("glitch", false);
-    m_glitchRate        = std::clamp(kodi::addon::GetSettingInt("glitchRate", 20), 0, 100);
-    m_glitchFlash       = kodi::addon::GetSettingBoolean("glitchFlash", true);
-    m_glitchStutter     = kodi::addon::GetSettingBoolean("glitchStutter", true);
-    m_glitchReverse     = kodi::addon::GetSettingBoolean("glitchReverse", false);
-    m_glitchDirection   = kodi::addon::GetSettingBoolean("glitchDirection", false);
-    m_glitchDirRate     = std::clamp(kodi::addon::GetSettingInt("glitchDirRate",   20),  0, 100);
-    m_glitchDirMask     = std::clamp(kodi::addon::GetSettingInt("glitchDirMask",  255),  0, 255);
-    m_glitchDirFade     = std::clamp(kodi::addon::GetSettingInt("glitchDirFade",   50),  0, 100);
-    m_glitchDirSpeed    = std::clamp(kodi::addon::GetSettingInt("glitchDirSpeed",  50),  0, 100);
-    m_glitchDirLength   = std::clamp(kodi::addon::GetSettingInt("glitchDirLength", 10),  1, 50);
-    m_glitchRandomColor = kodi::addon::GetSettingBoolean("glitchRandomColor", false);
-
-    // Glitch chaos
-    m_glitchChaos                = kodi::addon::GetSettingBoolean("glitchChaos", false);
-    m_glitchChaosFrequency       = std::clamp(kodi::addon::GetSettingInt("glitchChaosFrequency", 20), 0, 100);
-    m_glitchChaosIntensity       = std::clamp(kodi::addon::GetSettingInt("glitchChaosIntensity", 50), 0, 100);
-    m_glitchChaosSurge           = kodi::addon::GetSettingBoolean("glitchChaosSurge", true);
-    m_glitchChaosScramble        = kodi::addon::GetSettingBoolean("glitchChaosScramble", true);
-    m_glitchChaosFreeze          = kodi::addon::GetSettingBoolean("glitchChaosFreeze", true);
-    m_glitchChaosSquareBurst     = kodi::addon::GetSettingBoolean("glitchChaosSquareBurst", true);
-    m_glitchChaosSquareBurstSize = std::clamp(kodi::addon::GetSettingInt("glitchChaosSquareBurstSize", 5), 1, 20);
-    m_glitchChaosRipple          = kodi::addon::GetSettingBoolean("glitchChaosRipple", true);
-    m_glitchChaosWipe            = kodi::addon::GetSettingBoolean("glitchChaosWipe",   true);
-    m_glitchChaosScatter         = kodi::addon::GetSettingBoolean("glitchChaosScatter", true);
-    m_glitchChaosScatterRate     = std::clamp(kodi::addon::GetSettingInt("glitchChaosScatterRate",   30), 0, 100);
-    m_glitchChaosScatterLength   = std::clamp(kodi::addon::GetSettingInt("glitchChaosScatterLength", 20), 1, 100);
-
-    // Tap effects
-    m_tapBurstCount      = std::clamp(kodi::addon::GetSettingInt("tapBurstCount",      25), 1, 100);
-    m_tapBurstLength     = std::clamp(kodi::addon::GetSettingInt("tapBurstLength",      6), 1, 50);
-    m_tapSpawnCount      = std::clamp(kodi::addon::GetSettingInt("tapSpawnCount",       6), 1, 50);
-    m_tapSpawnLength     = std::clamp(kodi::addon::GetSettingInt("tapSpawnLength",     10), 1, 50);
-    m_tapSquareBurstSize = std::clamp(kodi::addon::GetSettingInt("tapSquareBurstSize",  5), 1, 20);
-
-    // Messages + subliminal
-    m_messagesEnabled    = kodi::addon::GetSettingBoolean("messagesEnabled", false);
-    m_messages           = kodi::addon::GetSettingString ("messages", "WAKE UP,FOLLOW THE WHITE RABBIT,THE MATRIX HAS YOU");
-    m_messageInterval    = std::clamp(kodi::addon::GetSettingInt("messageInterval", 60), 5, 600);
-    m_messageRandom      = kodi::addon::GetSettingBoolean("messageRandom", false);
-    m_messageDirection   = kodi::addon::GetSettingString ("messageDirection", "horizontal-lr");
-    m_messageFlash       = kodi::addon::GetSettingBoolean("messageFlash", true);
-    m_messagePulse       = kodi::addon::GetSettingBoolean("messagePulse", true);
-    m_subliminal         = kodi::addon::GetSettingBoolean("subliminal", false);
-    m_subliminalInterval = std::clamp(kodi::addon::GetSettingInt("subliminalInterval", 30), 5, 600);
-    m_subliminalDuration = std::clamp(kodi::addon::GetSettingInt("subliminalDuration",  3), 1, 60);
-    m_subliminalStream   = kodi::addon::GetSettingBoolean("subliminalStream",  true);
-    m_subliminalOverlay  = kodi::addon::GetSettingBoolean("subliminalOverlay", false);
-    m_subliminalFlash    = kodi::addon::GetSettingBoolean("subliminalFlash",   true);
-
-    // Depth
-    m_depthEnabled   = kodi::addon::GetSettingBoolean("depthEnabled", false);
-    m_depthIntensity = std::clamp(kodi::addon::GetSettingInt("depthIntensity", 50), 0, 100);
-    m_depthOverlay   = kodi::addon::GetSettingBoolean("depthOverlay", false);
-
-    // Multi-layer
-    m_layersEnabled = kodi::addon::GetSettingBoolean("layersEnabled", false);
-
-    // Kodi input
-
+    for (const SettingDesc& d : SettingTable::kSettings) {
+        switch (d.kind) {
+            case SettingDesc::Int:
+                SettingTable::setInt(*this, d, kodi::addon::GetSettingInt(d.id, d.defInt));
+                break;
+            case SettingDesc::Bool:
+                SettingTable::setBool(*this, d, kodi::addon::GetSettingBoolean(d.id, d.defInt != 0));
+                break;
+            case SettingDesc::Str:
+                SettingTable::setStr(*this, d, kodi::addon::GetSettingString(d.id, d.defStr));
+                break;
+        }
+    }
     if (m_onChanged) m_onChanged();
 }
 
-// Stage-by-name. Used by SetSetting() callbacks to update one field without a
-// full refresh. Defensive: silently ignores unknown names.
-void KodiConfigSource::stage(const std::string& n, int v) {
-    if      (n == "fontSize")                    m_fontSize = std::clamp(v, 8, 64);
-    else if (n == "fadeRate")                    m_fadeRate = std::clamp(v, 50, 99);
-    else if (n == "glyphSpacing")                m_glyphSpacing = std::clamp(v, 30, 100);
-    else if (n == "matrixSpeed")                 m_speed = static_cast<float>(std::clamp(v, 0, 100)) / 50.0f;
-    else if (n == "density")                     m_density = static_cast<float>(std::clamp(v, 0, 100)) / 100.0f;
-    else if (n == "trailLength")                 m_trailLength = std::clamp(v, 5, 120);
-    else if (n == "glowFade")                    m_glowFade = std::clamp(v, 0, 100);
-    else if (n == "depthGlowMin")                m_depthGlowMin = std::clamp(v, 0, 100);
-    else if (n == "autoRotateSpeed")             m_autoRotateSpeed = std::clamp(v, 10, 100);
-    else if (n == "autoRotateBend")              m_autoRotateBend = std::clamp(v, 5, 100);
-    else if (n == "glitchRate")                  m_glitchRate = std::clamp(v, 0, 100);
-    else if (n == "glitchDirRate")               m_glitchDirRate = std::clamp(v, 0, 100);
-    else if (n == "glitchDirMask")               m_glitchDirMask = std::clamp(v, 0, 255);
-    else if (n == "glitchDirFade")               m_glitchDirFade = std::clamp(v, 0, 100);
-    else if (n == "glitchDirSpeed")              m_glitchDirSpeed = std::clamp(v, 0, 100);
-    else if (n == "glitchDirLength")             m_glitchDirLength = std::clamp(v, 1, 50);
-    else if (n == "glitchChaosFrequency")        m_glitchChaosFrequency = std::clamp(v, 0, 100);
-    else if (n == "glitchChaosIntensity")        m_glitchChaosIntensity = std::clamp(v, 0, 100);
-    else if (n == "glitchChaosSquareBurstSize")  m_glitchChaosSquareBurstSize = std::clamp(v, 1, 20);
-    else if (n == "glitchChaosScatterRate")      m_glitchChaosScatterRate = std::clamp(v, 0, 100);
-    else if (n == "glitchChaosScatterLength")    m_glitchChaosScatterLength = std::clamp(v, 1, 100);
-    else if (n == "tapBurstCount")               m_tapBurstCount = std::clamp(v, 1, 100);
-    else if (n == "tapBurstLength")              m_tapBurstLength = std::clamp(v, 1, 50);
-    else if (n == "tapSpawnCount")               m_tapSpawnCount = std::clamp(v, 1, 50);
-    else if (n == "tapSpawnLength")              m_tapSpawnLength = std::clamp(v, 1, 50);
-    else if (n == "tapSquareBurstSize")          m_tapSquareBurstSize = std::clamp(v, 1, 20);
-    else if (n == "messageInterval")             m_messageInterval = std::clamp(v, 5, 600);
-    else if (n == "subliminalInterval")          m_subliminalInterval = std::clamp(v, 5, 600);
-    else if (n == "subliminalDuration")          m_subliminalDuration = std::clamp(v, 1, 60);
-    else if (n == "depthIntensity")              m_depthIntensity = std::clamp(v, 0, 100);
+unsigned KodiConfigSource::apply(const std::string& name, const kodi::addon::CSettingValue& value) {
+    const SettingDesc* d = SettingTable::find(name);
+    if (d == nullptr) return kUnknown;
+    switch (d->kind) {
+        case SettingDesc::Int:  SettingTable::setInt(*this, *d, value.GetInt()); break;
+        case SettingDesc::Bool: SettingTable::setBool(*this, *d, value.GetBoolean()); break;
+        case SettingDesc::Str:  SettingTable::setStr(*this, *d, value.GetString()); break;
+    }
+    return d->effect;
 }
 
-void KodiConfigSource::stage(const std::string& n, bool v) {
-    if      (n == "glow")                    m_glow = v;
-    else if (n == "depthGlow")               m_depthGlow = v;
-    else if (n == "invertTrail")             m_invertTrail = v;
-    else if (n == "gravityMode")             m_gravityMode = v;
-    else if (n == "glitch")                  m_glitch = v;
-    else if (n == "glitchFlash")             m_glitchFlash = v;
-    else if (n == "glitchStutter")           m_glitchStutter = v;
-    else if (n == "glitchReverse")           m_glitchReverse = v;
-    else if (n == "glitchDirection")         m_glitchDirection = v;
-    else if (n == "glitchRandomColor")       m_glitchRandomColor = v;
-    else if (n == "glitchChaos")             m_glitchChaos = v;
-    else if (n == "glitchChaosSurge")        m_glitchChaosSurge = v;
-    else if (n == "glitchChaosScramble")     m_glitchChaosScramble = v;
-    else if (n == "glitchChaosFreeze")       m_glitchChaosFreeze = v;
-    else if (n == "glitchChaosSquareBurst")  m_glitchChaosSquareBurst = v;
-    else if (n == "glitchChaosRipple")       m_glitchChaosRipple = v;
-    else if (n == "glitchChaosWipe")         m_glitchChaosWipe = v;
-    else if (n == "glitchChaosScatter")      m_glitchChaosScatter = v;
-    else if (n == "messagesEnabled")         m_messagesEnabled = v;
-    else if (n == "messageRandom")           m_messageRandom = v;
-    else if (n == "messageFlash")            m_messageFlash = v;
-    else if (n == "messagePulse")            m_messagePulse = v;
-    else if (n == "subliminal")              m_subliminal = v;
-    else if (n == "subliminalStream")        m_subliminalStream = v;
-    else if (n == "subliminalOverlay")       m_subliminalOverlay = v;
-    else if (n == "subliminalFlash")         m_subliminalFlash = v;
-    else if (n == "depthEnabled")            m_depthEnabled = v;
-    else if (n == "depthOverlay")            m_depthOverlay = v;
-    else if (n == "layersEnabled")           m_layersEnabled = v;
+int KodiConfigSource::glitchDirMask() const {
+    int mask = 0;
+    for (int i = 0; i < 8; ++i)
+        if (m_glitchDirs[i]) mask |= 1 << i;
+    // At least one direction stays on (the remote's rule): all switched off means "down" only, as the engine's
+    // 1..255 clamp would give.
+    return mask != 0 ? mask : 1;
 }
 
-void KodiConfigSource::stage(const std::string& n, float v) {
-    if      (n == "matrixSpeed")  m_speed = v;
-    else if (n == "density")      m_density = v;
+matrixrain::BurstConfig KodiConfigSource::burstConfig() const {
+    matrixrain::BurstConfig c;
+    c.effects.burst = m_burstScatter;
+    c.effects.flash = m_burstFlash;
+    c.effects.scramble = m_burstScramble;
+    c.effects.spawn = m_burstSpawn;
+    c.effects.message = m_burstMessage;
+    c.effects.squareBurst = m_burstSquare;
+    c.effects.ripple = m_burstRipple;
+    c.effects.wipe = m_burstWipe;
+    c.randomize = m_burstRandomize;
+    c.chance = m_burstChance;
+    return c;
 }
 
-void KodiConfigSource::stage(const std::string& n, const std::string& v) {
-    if      (n == "colorMode")        m_colorMode = v;
-    else if (n == "color")            m_color = parseColor(v);
-    else if (n == "charset")          m_charset = v;
-    else if (n == "direction")        m_direction = v;
-    else if (n == "messages")         m_messages = v;
-    else if (n == "messageDirection") m_messageDirection = v;
+matrixrain::Color KodiConfigSource::parseColor(const std::string& hex) {
+    constexpr matrixrain::Color kFallback{0x00, 0xFF, 0x41};
+    std::string body = (!hex.empty() && hex[0] == '#') ? hex.substr(1) : hex;
+    if (body.size() != 6 && body.size() != 8) return kFallback;
+    auto nibble = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        const char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (lc >= 'a' && lc <= 'f') return 10 + (lc - 'a');
+        return -1;
+    };
+    auto byteAt = [&](size_t i) -> int {
+        const int hi = nibble(body[i]), lo = nibble(body[i + 1]);
+        return (hi < 0 || lo < 0) ? -1 : (hi << 4) | lo;
+    };
+    const size_t off = (body.size() == 8) ? 2 : 0;  // AARRGGBB: the alpha comes first
+    const int a = (off == 2) ? byteAt(0) : 255;
+    const int r = byteAt(off), g = byteAt(off + 2), b = byteAt(off + 4);
+    if (a < 0 || r < 0 || g < 0 || b < 0) return kFallback;
+    return matrixrain::Color{static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b),
+                             static_cast<uint8_t>(a)};
 }
 
 }  // namespace matrix_kodi

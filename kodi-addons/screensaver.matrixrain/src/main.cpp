@@ -28,11 +28,14 @@
 #include "KodiConfigSource.h"
 
 #include "matrixrain/AtlasBuilder.h"
+#include "matrixrain/BurstDirector.h"
+#include "matrixrain/Charsets.h"
 #include "matrixrain/GlyphAtlas.h"
 #include "matrixrain/GravityDirection.h"
 #include "matrixrain/LayerPipeline.h"
 #include "matrixrain/RainSimulation.h"
 #include "matrixrain/SingleLayerRenderer.h"
+#include "matrixrain/StepClock.h"
 #include "matrixrain/Types.h"
 #include "matrixrain/Vertex.h"
 
@@ -127,7 +130,10 @@ private:
     // UCR3-style slider mapping (matrixrain.cpp:600-616). Trail bend uses the engine's gravityLerpRateForBend().
     static float autoRotateSpeedRadPerTick(int slider10to100);
 
-    bool isAtlasSetting(const std::string& name) const;
+    // One rain step: the Rain layers and the primary rain, then a Random burst when one is due.
+    void stepRain(int tickMs);
+    // Plays a Random burst at a random spot (the mid layer with Rain layers on).
+    void fireBurst();
 
     // Engine state.
     matrixrain::RainSimulation       m_sim;
@@ -169,10 +175,16 @@ private:
     std::atomic<bool>                 m_layersToggleDirty{false};
     bool                              m_lastLayersEnabled{false};
 
-    // Tick gate.
-    std::chrono::steady_clock::time_point m_lastTickTime{};
+    // Clocks. Kodi hands a screensaver no frame time, so the add-on measures it and StepClock turns it into rain
+    // steps and Auto-rotate ticks (fixed-step banks; Auto-rotate on its own 50 ms clock as on the remote).
+    std::chrono::steady_clock::time_point m_lastFrameTime{};
+    matrixrain::StepClock                 m_clock;
+
+    // Random bursts (the remote's tap effects, played by themselves)
+    matrixrain::BurstScheduler m_bursts;
 
     bool m_started{false};
+    bool m_occlusionLogged{false};
     bool m_haveAtlas{false};
 
     std::string m_fontPath;
@@ -187,13 +199,6 @@ float CMatrixRainScreensaver::autoRotateSpeedRadPerTick(int v) {
     v = std::clamp(v, 10, 100);
     // Map 10..100% to 0.01..0.10 radians/tick (~60 s to ~6 s per revolution).
     return 0.01f + (v - 10) * 0.001f;
-}
-
-bool CMatrixRainScreensaver::isAtlasSetting(const std::string& n) const {
-    return n == "color"      || n == "colorMode"     ||
-           n == "fontSize"   || n == "charset"       ||
-           n == "fadeRate"   || n == "depthEnabled"  ||
-           n == "depthIntensity";
 }
 
 // =====================================================================
@@ -283,8 +288,10 @@ bool CMatrixRainScreensaver::Start() {
                                       static_cast<float>(Height()));
     }
 
-    // 9. Tick clock — pre-bias by 150 ms so first frame ticks immediately.
-    m_lastTickTime = std::chrono::steady_clock::now() - std::chrono::milliseconds(150);
+    // 9. Clocks: the first frame runs one rain step at once (as 1.0.0 did).
+    m_lastFrameTime = std::chrono::steady_clock::now();
+    m_clock.reset(static_cast<int64_t>(matrixrain::rainTickIntervalMs(m_sim.speed())) * 1000);
+    m_occlusionLogged = false;
 
     m_started = true;
     GLint glMaxTex = 0;
@@ -328,39 +335,15 @@ ADDON_STATUS CMatrixRainScreensaver::SetSetting(
     const std::string& name, const kodi::addon::CSettingValue& v) {
     std::lock_guard<std::mutex> lock(m_settingsMutex);
 
-    // Branch on stored type by name (no Kodi roundtrip).
-    if (name == "color" || name == "colorMode" || name == "charset" ||
-        name == "direction" || name == "messages" || name == "messageDirection") {
-        m_config->stage(name, v.GetString());
+    // The settings table knows each setting's type and what a change needs (KodiConfigSource.cpp)
+    const unsigned effect = m_config->apply(name, v);
+    if (effect & KodiConfigSource::kUnknown) {
+        kodi::Log(ADDON_LOG_DEBUG, "matrixrain: SetSetting %s: not a setting of this add-on, ignored", name.c_str());
+        return ADDON_STATUS_OK;
     }
-    else if (name == "matrixSpeed" || name == "density"     || name == "trailLength" ||
-             name == "fontSize"    || name == "fadeRate"    || name == "glowFade" ||
-             name == "depthGlowMin"|| name == "autoRotateSpeed" ||
-             name == "autoRotateBend" || name == "glitchRate" ||
-             name == "glitchDirRate" || name == "glitchDirMask" ||
-             name == "glitchDirFade" || name == "glitchDirSpeed" ||
-             name == "glitchDirLength" || name == "glitchChaosFrequency" ||
-             name == "glitchChaosIntensity" ||
-             name == "glitchChaosSquareBurstSize" ||
-             name == "glitchChaosScatterRate" ||
-             name == "glitchChaosScatterLength" ||
-             name == "messageInterval" ||
-             name == "subliminalInterval" || name == "subliminalDuration" ||
-             name == "depthIntensity") {
-        m_config->stage(name, v.GetInt());
-    }
-    else {
-        m_config->stage(name, v.GetBoolean());
-    }
-
     m_settingsDirty.store(true, std::memory_order_release);
-    if (isAtlasSetting(name)) {
-        m_atlasDirty.store(true, std::memory_order_release);
-    }
-    if (name == "layersEnabled") {
-        m_layersToggleDirty.store(true, std::memory_order_release);
-        m_atlasDirty.store(true, std::memory_order_release);  // layers needs different atlas pipe
-    }
+    if (effect & KodiConfigSource::kRebuildAtlas) m_atlasDirty.store(true, std::memory_order_release);
+    if (effect & KodiConfigSource::kLayersToggle) m_layersToggleDirty.store(true, std::memory_order_release);
     kodi::Log(ADDON_LOG_DEBUG, "matrixrain: SetSetting %s -> dirty", name.c_str());
     return ADDON_STATUS_OK;
 }
@@ -487,25 +470,22 @@ void CMatrixRainScreensaver::applyConfigToEngine() {
     m_sim.setGlitchChaosSquareBurstSize(m_config->glitchChaosSquareBurstSize());
     m_sim.setGlitchChaosRipple        (m_config->glitchChaosRipple());
     m_sim.setGlitchChaosWipe          (m_config->glitchChaosWipe());
+    m_sim.setGlitchChaosWipeSpeed     (m_config->glitchChaosWipeSpeed());
     m_sim.setGlitchChaosScatter       (m_config->glitchChaosScatter());
     m_sim.setGlitchChaosScatterRate   (m_config->glitchChaosScatterRate());
     m_sim.setGlitchChaosScatterLength (m_config->glitchChaosScatterLength());
 
-    // Tap-effect bounds. Inert in Kodi (no touch input) but keep the engine
-    // state consistent — never null. Per PLAN §13 these are dead weight.
+    // Tap-effect settings: used by Random bursts (fireBurst), the remote's tap effects played by themselves.
     m_sim.setTapBurstCount      (m_config->tapBurstCount());
     m_sim.setTapBurstLength     (m_config->tapBurstLength());
     m_sim.setTapSpawnCount      (m_config->tapSpawnCount());
     m_sim.setTapSpawnLength     (m_config->tapSpawnLength());
     m_sim.setTapSquareBurstSize (m_config->tapSquareBurstSize());
+    m_sim.setTapWipeSpeed       (m_config->tapWipeSpeed());
+    m_bursts.setIntervalMs      (m_config->burstIntervalMs());
 
     // Messages + subliminal.
-    {
-        const std::string& s = m_config->messages();
-        std::u32string u32; u32.reserve(s.size());
-        for (unsigned char c : s) u32.push_back(static_cast<char32_t>(c));
-        m_sim.setMessages(u32);
-    }
+    m_sim.setMessages(matrixrain::utf8ToU32(m_config->messages()));  // UTF-8 from Kodi's settings
     m_sim.setMessagesEnabled    (m_config->messagesEnabled());
     m_sim.setMessageInterval    (m_config->messageInterval());
     m_sim.setMessageRandom      (m_config->messageRandom());
@@ -573,31 +553,24 @@ void CMatrixRainScreensaver::Render() {
     }
     if (!m_haveAtlas) return;
 
-    // 2. Throttle simulation tick.
-    auto now           = std::chrono::steady_clock::now();
-    const int tickMs   = matrixrain::rainTickIntervalMs(m_sim.speed());  // 25-300 ms, shared with the engine
-    auto elapsedMs     = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             now - m_lastTickTime).count();
-    if (elapsedMs >= tickMs) {
-        // Gravity tick first (unconditional but no-op if not auto-rotating).
-        // When active, push direction into sim + layers (UCR3 ctor lambda
-        // matrixrain.cpp:153-158).
-        if (m_gravity.isAutoRotating()) {
-            m_gravity.tick();
-            if (m_sim.gravityMode()) {
-                m_sim.setGravityDirection(m_gravity.dxF(), m_gravity.dyF());
-                if (m_layerPipeline.enabled())
-                    m_layerPipeline.applyGravityDirection(m_gravity.dxF(),
-                                                          m_gravity.dyF());
-            }
-        }
+    // 2. Clocks (matrixrain::StepClock): rain steps for the time since the last frame, several per frame at speeds
+    //    faster than the frame rate, and Auto-rotate on its own 50 ms clock whatever the rain speed.
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const int64_t elapsedUs =
+            std::chrono::duration_cast<std::chrono::microseconds>(now - m_lastFrameTime).count();
+        m_lastFrameTime = now;
+        const int tickMs = matrixrain::rainTickIntervalMs(m_sim.speed());  // 25-300 ms, shared with the engine
+        constexpr int64_t rotateUs = static_cast<int64_t>(matrixrain::GravityDirection::AUTO_ROTATE_MS) * 1000;
+        const matrixrain::StepClock::Frame f =
+            m_clock.advance(elapsedUs, static_cast<int64_t>(tickMs) * 1000, rotateUs);
 
-        if (m_layerPipeline.enabled()) {
-            m_layerPipeline.syncLayerConfig(m_sim, m_config->autoRotateBend());
-            m_layerPipeline.advanceTick();
+        for (int i = 0; i < f.rotateTicks && m_gravity.isAutoRotating(); ++i) {
+            m_gravity.tick();
+            // The primary rain takes the vector; syncLayerConfig passes it on to the Rain layers every step.
+            if (m_sim.gravityMode()) m_sim.setGravityDirection(m_gravity.dxF(), m_gravity.dyF());
         }
-        m_sim.advanceSimulation(m_atlas.view());
-        m_lastTickTime = now;
+        for (int i = 0; i < f.rainSteps; ++i) stepRain(tickMs);
     }
 
     // 3. Compute base vertex color (UCR3 matrixrain.cpp:415-417).
@@ -637,6 +610,14 @@ void CMatrixRainScreensaver::Render() {
             m_sortOrder, m_streamColors,
             glowFade,
             primary, m_config->colorMode());
+        if (!m_occlusionLogged) {
+            m_occlusionLogged = true;
+            const auto& st = m_layerPipeline.lastFrameOcclusion();
+            kodi::Log(ADDON_LOG_INFO,
+                      "matrixrain: Rain layers first frame: far %d drawn %d hidden | mid %d drawn %d hidden | "
+                      "near %d drawn",
+                      st.drawn[0], st.hidden[0], st.drawn[1], st.hidden[1], st.drawn[2]);
+        }
     } else {
         // m_cellDrawn.fill(0) is load-bearing — countVisibleQuads filled it with
         // priority bytes for occlusion; renderStreamTrails needs a clear slate so
@@ -697,6 +678,29 @@ void CMatrixRainScreensaver::Render() {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glUseProgram(0);
+}
+
+void CMatrixRainScreensaver::stepRain(int tickMs) {
+    if (m_layerPipeline.enabled()) {
+        m_layerPipeline.syncLayerConfig(m_sim, m_config->autoRotateBend());
+        m_layerPipeline.advanceTick();
+    }
+    m_sim.advanceSimulation(m_atlas.view());
+    if (m_config->burstsEnabled() && m_bursts.advance(tickMs)) fireBurst();
+}
+
+void CMatrixRainScreensaver::fireBurst() {
+    const float w = static_cast<float>(Width()), h = static_cast<float>(Height());
+    const bool layered = m_layerPipeline.enabled() && m_layerPipeline.atlasReady();
+    // With Rain layers on the effects play on the mid layer, as the remote's taps do
+    const matrixrain::BurstTarget target = layered
+        ? matrixrain::BurstTarget{&m_layerPipeline.midSim(), m_layerPipeline.midAtlas().view(), w, h}
+        : matrixrain::BurstTarget{&m_sim, m_atlas.view(), w, h};
+    int col = 0, row = 0;
+    m_bursts.pickCell(target.sim->gridCols(), target.sim->gridRows(), col, row);
+    // Which effects: drawn from the primary rain's generator, as the remote's tap dispatcher does
+    const matrixrain::BurstEffects effects = matrixrain::BurstDirector::choose(m_config->burstConfig(), m_sim);
+    matrixrain::BurstDirector::play(effects, col, row, target);
 }
 
 // =====================================================================
