@@ -74,6 +74,18 @@ msgctxt "#30028"
 msgid "Neon"
 msgstr "Neon"
 
+msgctxt "#30060"
+msgid "Snow (white and ice blue)"
+msgstr ""
+
+msgctxt "#30061"
+msgid "Candy cane (red, white and green)"
+msgstr ""
+
+msgctxt "#30062"
+msgid "Christmas lights (gold, red, green, blue and magenta)"
+msgstr ""
+
 msgctxt "#30029"
 msgid "Custom (colour picker)"
 msgstr ""
@@ -213,6 +225,10 @@ msgstr "Binary (0 / 1)"
 
 msgctxt "#30124"
 msgid "Digits (0-9)"
+msgstr ""
+
+msgctxt "#30125"
+msgid "Snowflakes and stars"
 msgstr ""
 
 # Effects category
@@ -570,4 +586,155 @@ msgstr ""
 
 msgctxt "#30434"
 msgid "Wipe speed"
+msgstr ""
+
+# Messages: countdown help
+msgctxt "#30318"
+msgid "Separate messages with commas. Countdown: {14-03|HAPPY BIRTHDAY} DAY/DAYS TO MY BIRTHDAY shows the days left until 14 March (day-month), with DAY on the last day, and on the day itself the text after |."
+msgstr ""
+
+
+# Christmas themes category
+msgctxt "#30500"
+msgid "Christmas themes"
+msgstr ""
+
+msgctxt "#30501"
+msgid "Ready-made Christmas looks laid over your settings while they are on. Your own settings are kept and are back when the theme is off."
+msgstr ""
+
+msgctxt "#30510"
+msgid "Theme"
+msgstr ""
+
+msgctxt "#30511"
+msgid "Use a theme"
+msgstr ""
+
+msgctxt "#30512"
+msgid "Theme"
+msgstr ""
+
+msgctxt "#30513"
+msgid "What the theme changes"
+msgstr ""
+
+msgctxt "#30514"
+msgid "Christmas countdown messages"
+msgstr ""
+
+msgctxt "#30515"
+msgid "In season: the days to Christmas in English, Spanish and Catalan, then Christmas and New Year greetings."
+msgstr ""
+
+msgctxt "#30516"
+msgid "In season: between the start and end dates below. The theme is picked when the screensaver starts."
+msgstr ""
+
+msgctxt "#30520"
+msgid "Off"
+msgstr ""
+
+msgctxt "#30521"
+msgid "Always"
+msgstr ""
+
+msgctxt "#30522"
+msgid "In season"
+msgstr ""
+
+msgctxt "#30523"
+msgid "In season, a different theme each day"
+msgstr ""
+
+msgctxt "#30524"
+msgid "Snowfall"
+msgstr ""
+
+msgctxt "#30525"
+msgid "Candy Cane"
+msgstr ""
+
+msgctxt "#30526"
+msgid "Christmas Lights"
+msgstr ""
+
+msgctxt "#30527"
+msgid "Season's Greetings"
+msgstr ""
+
+msgctxt "#30528"
+msgid "Full look (keeps your font size, spacing and density)"
+msgstr ""
+
+msgctxt "#30529"
+msgid "Colours and characters only (greetings added to your messages)"
+msgstr ""
+
+msgctxt "#30530"
+msgid "Season"
+msgstr ""
+
+msgctxt "#30531"
+msgid "Starts on day"
+msgstr ""
+
+msgctxt "#30532"
+msgid "Starts in"
+msgstr ""
+
+msgctxt "#30533"
+msgid "Ends on day"
+msgstr ""
+
+msgctxt "#30534"
+msgid "Ends in"
+msgstr ""
+
+msgctxt "#30540"
+msgid "January"
+msgstr ""
+
+msgctxt "#30541"
+msgid "February"
+msgstr ""
+
+msgctxt "#30542"
+msgid "March"
+msgstr ""
+
+msgctxt "#30543"
+msgid "April"
+msgstr ""
+
+msgctxt "#30544"
+msgid "May"
+msgstr ""
+
+msgctxt "#30545"
+msgid "June"
+msgstr ""
+
+msgctxt "#30546"
+msgid "July"
+msgstr ""
+
+msgctxt "#30547"
+msgid "August"
+msgstr ""
+
+msgctxt "#30548"
+msgid "September"
+msgstr ""
+
+msgctxt "#30549"
+msgid "October"
+msgstr ""
+
+msgctxt "#30550"
+msgid "November"
+msgstr ""
+
+msgctxt "#30551"
+msgid "December"
 msgstr ""

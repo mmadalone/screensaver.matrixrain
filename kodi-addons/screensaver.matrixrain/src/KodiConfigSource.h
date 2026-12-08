@@ -8,17 +8,26 @@
 //
 // The ids, types, defaults and ranges must match resources/settings.xml; tools/settings_check.py (ctest) compares them.
 //
+// Christmas themes (1.2.0): the values Kodi stores are kept per table row (m_stored); the fields the getters return
+// are those values with the active theme's (matrixrain::themeOverrides) laid over them, and the hidden messages with
+// their countdown tokens expanded for today. Nothing is ever written back to Kodi, so with the theme off every
+// getter returns the owner's own value. The theme is picked when the settings are read (Start) or a theme setting
+// changes, and stays for the showing; setToday() only re-expands the messages.
+//
 // Snapshot pattern (PLAN.md §6, cross-thread settings handoff): the getters return cached fields; the caller
 // (CMatrixRainScreensaver) refreshes and applies under its settings mutex.
 
 #pragma once
 
 #include "matrixrain/BurstDirector.h"
+#include "matrixrain/Countdown.h"
 #include "matrixrain/IConfigSource.h"
+#include "matrixrain/Theme.h"
 #include "matrixrain/Types.h"
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace kodi {
 namespace addon {
@@ -35,16 +44,24 @@ public:
         kNone         = 0,
         kRebuildAtlas = 1u << 0,  // the glyph images change (colour, characters, size, fade, spacing, Color layers)
         kLayersToggle = 1u << 1,  // Rain layers switched on or off
+        kTheme        = 1u << 2,  // a Christmas-theme setting: the theme is picked again
         kUnknown      = 1u << 7,  // not a setting of this add-on
     };
 
     KodiConfigSource();
     ~KodiConfigSource() override = default;
 
-    // Reads every setting from Kodi.
-    void refreshFromKodi();
+    // Reads every setting from Kodi and picks the theme for `today` (local date).
+    void refreshFromKodi(const matrixrain::LocalDate& today);
     // Updates one setting from a SetSetting() callback, read with the getter of its type. Returns Effect flags.
     unsigned apply(const std::string& name, const kodi::addon::CSettingValue& value);
+    // A new day during a showing: the messages' countdowns are expanded again (the theme stays).
+    void setToday(const matrixrain::LocalDate& today);
+    const matrixrain::LocalDate& today() const { return m_today; }
+
+    // The theme on now (None: the owner's own look), and how many messages have a malformed countdown token.
+    matrixrain::Theme activeTheme() const { return m_activeTheme; }
+    int malformedMessageCount() const { return m_malformedMessages; }
 
     // Number of settings in the table (for logging).
     static int settingCount();
@@ -147,6 +164,31 @@ public:
 
 private:
     friend struct SettingTable;
+
+    // One table row's value as Kodi stores it: integers and switches in i, text in s.
+    struct Stored {
+        int         i{0};
+        std::string s;
+    };
+
+    void pickTheme();
+    // The getters' fields from m_stored, the active theme and m_today.
+    void recomputeEffective();
+
+    std::vector<Stored>   m_stored;  // one per SettingTable::kSettings row
+    matrixrain::LocalDate m_today{};
+    matrixrain::Theme     m_activeTheme{matrixrain::Theme::None};
+    int                   m_malformedMessages{0};
+
+    // Christmas themes (stored only: no theme changes these)
+    std::string m_themeMode{"season"};
+    std::string m_theme{"snowfall"};
+    std::string m_themeScope{"full"};
+    bool        m_christmasCountdown{true};
+    int         m_seasonStartDay{1};
+    int         m_seasonStartMonth{12};
+    int         m_seasonEndDay{6};
+    int         m_seasonEndMonth{1};
 
     // Palette + glyph
     std::string m_colorMode{"green"};

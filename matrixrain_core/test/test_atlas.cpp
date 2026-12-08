@@ -29,6 +29,7 @@ namespace fs = std::filesystem;
 namespace {
 
 const char* kFont = MATRIXRAIN_TEST_FONT;
+const char* kSymbolsFont = MATRIXRAIN_TEST_SYMBOLS_FONT;  // the Snowfall theme's snowflakes
 
 AtlasInputs tvInputs(const char* mode = "green", int font = 28, int spacing = 64) {
     AtlasInputs in;
@@ -44,6 +45,7 @@ AtlasInputs tvInputs(const char* mode = "green", int font = 28, int spacing = 64
 }
 
 bool loadFonts(GlyphAtlas& a) { return a.loadFont("cjk", kFont) && a.loadFont("mono", kFont); }
+bool loadAllFonts(GlyphAtlas& a) { return loadFonts(a) && a.loadFont("symbols", kSymbolsFont); }
 
 // A fresh, empty directory for one test under the build tree.
 std::string freshDir(const char* name) {
@@ -198,6 +200,15 @@ TEST_CASE(cacheKeyDiffers) {
     CHECK(withFont.fontFingerprint("katakana") != 0);
     GlyphAtlas noFont;
     CHECK_EQ(noFont.fontFingerprint("katakana"), uint64_t{0});
+
+    // The snowflakes are drawn from two fonts (symbols + the message letters' mono): the key covers both, so a new
+    // symbols font file gets new character images.
+    GlyphAtlas withSymbols;
+    CHECK(loadAllFonts(withSymbols));
+    CHECK(withSymbols.fontFingerprint("snow") != 0);
+    CHECK(withSymbols.fontFingerprint("snow") != withSymbols.fontFingerprint("ascii"));
+    CHECK(withSymbols.fontFingerprint("snow") != withFont.fontFingerprint("snow"));  // withFont has no symbols font
+    CHECK_EQ(withSymbols.fontFingerprint("katakana"), withFont.fontFingerprint("katakana"));
 }
 
 // The in-memory hit is per atlas: an atlas built for key A is rebuilt when asked for key B, even right after
@@ -261,10 +272,12 @@ TEST_CASE(pruneCacheDir) {
 
 // The bundled font draws every character of every set: the 46 katakana (1.0.0's subset lacked ヲ and ン, drawn
 // blank), the digits, A-Z and the message letters. Each glyph's cell has ink, except the message space.
+// Every cell has ink: the rain's characters and, after them, the message letters A-Z 0-9 (for the snowflakes from the
+// letters font, as the symbols font has none).
 TEST_CASE(bundledFontHasEveryGlyph) {
-    for (const char* charset : {"katakana", "ascii", "binary", "digits"}) {
+    for (const char* charset : {"katakana", "ascii", "binary", "digits", "snow"}) {
         GlyphAtlas a;
-        CHECK(loadFonts(a));
+        CHECK(loadAllFonts(a));
         a.build(matrixrain::Color{0, 0xFF, 0}, "green", 24, charset, 0.88f);
         const auto& img = a.image();
         const int total = a.atlasW() / a.glyphW();
@@ -287,14 +300,16 @@ TEST_CASE(bundledFontHasEveryGlyph) {
 // up to 4092 x 10848 in the multi-hue modes. Each layer is now its own texture: every layer image must fit the GPU
 // limit on its own, in every multi-hue mode, at small to large font sizes, with and without Color layers.
 TEST_CASE(multiHueLayerImagesFitTheGpu) {
-    for (const char* mode : {"rainbow", "rainbow_gradient", "neon", "green"}) {
+    for (const char* mode : {"rainbow", "rainbow_gradient", "neon", "green", "snow", "candy", "lights"}) {
         for (int font : {16, 28, 40, 64}) {
             for (bool depth : {false, true}) {
                 matrixrain::LayerPipeline pipe;
                 pipe.setEnabled(true);
-                CHECK(pipe.loadFont("cjk", kFont) && pipe.loadFont("mono", kFont));
+                CHECK(pipe.loadFont("cjk", kFont) && pipe.loadFont("mono", kFont) &&
+                      pipe.loadFont("symbols", kSymbolsFont));
                 AtlasInputs in = tvInputs(mode, font, 100);
                 in.depthEnabled = depth;
+                if (std::string(mode) == "snow") in.charset = "snow";
                 matrixrain::BuildTimings t;
                 pipe.build(in, t);
                 for (int i = 0; i < matrixrain::LayerPipeline::LAYER_COUNT; ++i) {
@@ -306,4 +321,40 @@ TEST_CASE(multiHueLayerImagesFitTheGpu) {
             }
         }
     }
+}
+
+// The Christmas palettes: one colour variant per palette colour, drawn in that colour (the brightest level of each).
+TEST_CASE(fixedPalettesDrawTheirColours) {
+    for (const char* mode : {"snow", "candy", "lights"}) {
+        const matrixrain::FixedPalette palette = matrixrain::fixedPalette(mode);
+        CHECK(palette.count >= 3);
+        CHECK(matrixrain::isMultiHueMode(mode));
+        GlyphAtlas a;
+        CHECK(loadAllFonts(a));
+        a.build(matrixrain::Color{0, 0xFF, 0}, mode, 24, "katakana", 0.88f);
+        CHECK_EQ(a.colorVariants(), palette.count);
+        CHECK(a.brightnessLevels() >= 2);
+        const auto& img = a.image();
+        for (int cv = 0; cv < palette.count; ++cv) {
+            // the most opaque pixel of glyph 0 at level 0 of variant cv has the palette colour (premultiplied)
+            const int y0 = cv * a.brightnessLevels() * a.glyphH();
+            int bestA = 0, r = 0, g = 0, b = 0;
+            for (int y = y0; y < y0 + a.glyphH(); ++y)
+                for (int x = 0; x < a.glyphW(); ++x) {
+                    const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(img.width) +
+                                           static_cast<std::size_t>(x)) * 4;
+                    if (img.pixels[i + 3] > bestA) {
+                        bestA = img.pixels[i + 3];
+                        b = img.pixels[i]; g = img.pixels[i + 1]; r = img.pixels[i + 2];
+                    }
+                }
+            const matrixrain::Color want = palette.colors[cv];
+            CHECK_MSG(bestA == 255 && r == want.r && g == want.g && b == want.b,
+                      std::string(mode) + " variant " + std::to_string(cv) + ": " + std::to_string(r) + "," +
+                          std::to_string(g) + "," + std::to_string(b) + " alpha " + std::to_string(bestA));
+        }
+    }
+    CHECK_EQ(matrixrain::fixedPalette("green").count, 0);
+    CHECK(!matrixrain::isMultiHueMode("custom"));
+    CHECK(matrixrain::isMultiHueMode("neon"));
 }

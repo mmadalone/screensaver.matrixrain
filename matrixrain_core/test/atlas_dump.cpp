@@ -57,6 +57,7 @@ int main(int argc, char* argv[]) {
     const std::string charset   = (argc > 3) ? argv[3] : "katakana";
     const std::string colorMode = (argc > 4) ? argv[4] : "green";
     const std::string outPath   = (argc > 5) ? argv[5] : "/tmp/matrixrain_atlas.ppm";
+    const std::string symbols   = (argc > 6) ? argv[6] : "";  // the snowflakes font, for charset "snow"
 
     std::printf("atlas_dump: font=%s size=%d charset=%s color=%s\n",
                 fontPath.c_str(), fontSize, charset.c_str(), colorMode.c_str());
@@ -66,6 +67,10 @@ int main(int argc, char* argv[]) {
     fontOk = atlas.loadFont("mono", fontPath) && fontOk;
     if (!fontOk) {
         std::fprintf(stderr, "atlas_dump: failed to load font %s\n", fontPath.c_str());
+        return 1;
+    }
+    if (!symbols.empty() && !atlas.loadFont("symbols", symbols)) {
+        std::fprintf(stderr, "atlas_dump: failed to load font %s\n", symbols.c_str());
         return 1;
     }
 

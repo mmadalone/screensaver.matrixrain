@@ -100,4 +100,15 @@ struct AtlasView {
 // return `fallback`.
 Color resolveColor(std::string_view colorMode, Color fallback);
 
+// The Christmas colour modes "snow", "candy" and "lights": a fixed list of colours, one atlas colour variant each
+// (streams, sparks, ripples and squares pick among them like rainbow mode's hues). count 0 for every other mode.
+struct FixedPalette {
+    const Color* colors{nullptr};
+    int count{0};
+};
+FixedPalette fixedPalette(std::string_view colorMode);
+
+// True for the colour modes drawn from a multi-colour atlas (rainbow, rainbow_gradient, neon and the fixed palettes).
+bool isMultiHueMode(std::string_view colorMode);
+
 }  // namespace matrixrain

@@ -3,7 +3,8 @@
 GPU-accelerated matrix-rain screensaver for Kodi 21 (Omega) on Raspberry Pi 5,
 ported from the UCR3 (Unfolded Circle Remote 3) firmware's Qt-based engine.
 
-**Status (2026-12-01):** version 1.1.0, installed on madteevee. The engine is caught
+**Status (2026-12-08):** version 1.2.0 adds Christmas themes and date countdowns in
+messages ([PLAN.md](PLAN.md) Appendix J). Since 1.1.0 the engine is caught
 up with the remote's v1.6.6 (every column rains, Rain layers hide what is behind
 them, edge-to-edge screen wipe with Wipe speed, glitch trails spare messages, one
 tick rule, Stream spawn), plus Random bursts and a settings clean-up — see
@@ -20,9 +21,14 @@ customization. Dismisses on any input like every other Kodi screensaver.
 
 **Features**
 
-- 9 color modes — `green`, `blue`, `red`, `amber`, `white`, `purple`, `rainbow`,
-  `rainbow gradient`, `neon` — plus `custom` (Kodi's colour picker).
-- 4 charsets — `katakana` (classic Matrix, all 46 kana), `ascii`, `binary`, `digits`.
+- 12 color modes — `green`, `blue`, `red`, `amber`, `white`, `purple`, `rainbow`,
+  `rainbow gradient`, `neon`, `snow`, `candy`, `lights` — plus `custom` (Kodi's colour picker).
+- 5 charsets — `katakana` (classic Matrix, all 46 kana), `ascii`, `binary`, `digits`,
+  `snow` (snowflakes and stars).
+- Christmas themes laid over your settings without changing them — Snowfall, Candy Cane,
+  Christmas Lights, Season's Greetings — always, in season (default 1 Dec – 6 Jan, on by
+  default) or a different one each day; full look or colours only; Christmas countdown
+  messages in English, Spanish and Catalan.
 - 8 movement directions (down/up/left/right + 4 diagonals) plus Auto-rotate
   (gravity), turning on its own clock.
 - Every column (or row) rains over time, also at low density.
@@ -36,7 +42,9 @@ customization. Dismisses on any input like every other Kodi screensaver.
 - Random bursts: the remote's tap effects (scatter burst, flash shockwave,
   character scramble, stream spawn, show message, square burst, ripple, screen
   wipe) played by themselves at random spots.
-- Message + subliminal text injection with configurable timing and direction.
+- Message + subliminal text injection with configurable timing and direction, with date
+  countdowns: `{14-03|HAPPY BIRTHDAY} DAY/DAYS TO MY BIRTHDAY` shows "17 DAYS TO MY BIRTHDAY",
+  "1 DAY TO MY BIRTHDAY", and on 14 March "HAPPY BIRTHDAY".
 - Per-mode atlas cache in `~/.kodi/userdata/addon_data/screensaver.matrixrain/atlas_cache/`,
   kept under 256 MB.
 
@@ -139,11 +147,12 @@ settings live under that addon's *Settings* dialog.
 
 ## Settings reference
 
-Six top-level categories visible in the Kodi UI (`Settings → Player →
+Seven top-level categories visible in the Kodi UI (`Settings → Player →
 Screensaver → Matrix Rain → Settings`); rows whose switch is off are hidden:
 
 | Category | Notable settings |
 |---|---|
+| **Christmas themes** | Use a theme (Off / Always / In season / In season, a different theme each day), theme, what it changes (full look keeping your font size, spacing and density / colours and characters only), Christmas countdown messages; season start and end (day, month). |
 | **General → Palette** | Color mode; custom colour (colour picker, shown for mode Custom). |
 | **General → Motion** | Speed, density, trail length, direction (8), glow, glow fade, depth glow, invert trail. |
 | **General → Gravity** | Auto-rotate, rotation speed, trail bend. |
@@ -152,13 +161,19 @@ Screensaver → Matrix Rain → Settings`); rows whose switch is off are hidden:
 | **Effects → Chaos** | Frequency, intensity, surge, scramble, freeze, square burst (+ size), ripple, screen wipe (+ Wipe speed 50–600 %), scatter (+ rate, length). |
 | **Effects → Color layers / Rain layers** | Color layers on, intensity, overlay; Rain layers on. |
 | **Random bursts** | On/off, interval (5–300 s), randomize + chance; per effect on/off with its sizes (scatter count/length, spawn count/length, square size, wipe speed). |
-| **Messages** | Messages enabled, list (CSV), interval (5–120 s), random, direction, flash, pulse. |
+| **Messages** | Messages enabled, list (CSV, with `{DD-MM\|text on the day}` countdowns and `ONE/MANY` word pairs), interval (5–120 s), random, direction, flash, pulse. |
 | **Messages → Subliminal** | Subliminal on, interval (1–30 s), duration (2–40 ticks), stream/overlay/flash. |
 
 Every slider stops where the engine does (`tools/settings_check.py` keeps
 settings.xml, the code's settings table and strings.po in step).
 
 ### Notes on knobs that interact
+
+- **Themes.** A theme replaces some settings while it is on (`matrixrain_core/src/Theme.cpp`
+  lists them; `settings_check.py` checks each value against settings.xml); the stored settings
+  are never changed. The theme is picked when the screensaver starts and stays for the showing;
+  at midnight only the messages' countdowns are recounted. In the "colours only" scope the
+  greetings are added to your messages, which show only if Messages is on.
 
 - **Trail length × fade rate.** Engine uses `pow(fadeRate, dist)` decay applied
   twice (brightnessMap level + atlas pen color). At `fadeRate=60` only 2 cells

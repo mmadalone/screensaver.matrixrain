@@ -34,6 +34,7 @@ constexpr int RAINBOW_BRIGHTNESS       = 8;
 constexpr int RAINBOW_PLUS_BRIGHTNESS  = 6;
 constexpr int RAINBOW_HUES             = 12;
 constexpr int RAINBOW_PLUS_HUES        = 24;
+constexpr int FIXED_PALETTE_BRIGHTNESS = 10;  // snow / candy / lights: 3-5 colours, so more fade steps fit
 constexpr int BRIGHTNESS_MAP_SIZE      = 128;
 
 constexpr float GRID_STEP_RATIO    = 0.85f;
@@ -90,25 +91,28 @@ struct GlyphAtlas::Impl {
         if (library) FT_Done_FreeType(library);
     }
 
-    // The alias faceFor() picks, or "" when none is loaded.
+    // Charset → font alias. CJK katakana goes to the "cjk" face, the snowflakes to "symbols", everything else (ascii,
+    // binary, digits) to "mono". The first of preferred, "mono", "cjk" that is loaded, or "" when none is.
     std::string aliasFor(std::string_view charset) const {
-        const std::string preferred = (charset == "katakana" || charset == "cjk") ? "cjk" : "mono";
-        if (faces.count(preferred) != 0) return preferred;
-        const std::string fallback = (preferred == "cjk") ? "mono" : "cjk";
-        return (faces.count(fallback) != 0) ? fallback : std::string();
+        const char* preferred = (charset == "snow") ? "symbols"
+                              : (charset == "katakana" || charset == "cjk") ? "cjk" : "mono";
+        for (const char* alias : {preferred, "mono", "cjk"})
+            if (faces.count(alias) != 0) return alias;
+        return std::string();
     }
 
-    // Charset → font-alias mapping. CJK katakana goes to "cjk" face; everything
-    // else (ascii, binary, digits) goes to "mono". Falls back to whichever face
-    // is available if the preferred alias isn't loaded.
-    FT_Face faceFor(std::string_view charset) const {
-        const std::string preferred = (charset == "katakana" || charset == "cjk") ? "cjk" : "mono";
-        auto it = faces.find(preferred);
-        if (it != faces.end()) return it->second;
-        const std::string fallback = (preferred == "cjk") ? "mono" : "cjk";
-        it = faces.find(fallback);
+    // The face the message letters (A-Z 0-9 space) are drawn with: the charset's own face, except for charsets
+    // whose font has no letters (the snowflakes), which take the "mono" face.
+    std::string messageAliasFor(std::string_view charset) const {
+        return (charset == "snow") ? aliasFor("ascii") : aliasFor(charset);
+    }
+
+    FT_Face faceByAlias(const std::string& alias) const {
+        auto it = faces.find(alias);
         return (it != faces.end()) ? it->second : nullptr;
     }
+    FT_Face faceFor(std::string_view charset) const { return faceByAlias(aliasFor(charset)); }
+    FT_Face messageFaceFor(std::string_view charset) const { return faceByAlias(messageAliasFor(charset)); }
 };
 
 GlyphAtlas::GlyphAtlas() : m_impl(std::make_unique<Impl>()) {}
@@ -157,9 +161,15 @@ bool GlyphAtlas::loadFont(std::string_view alias, std::string_view fontPath) {
 
 uint64_t GlyphAtlas::fontFingerprint(std::string_view charset) const {
     if (!m_impl) return 0;
-    const std::string alias = m_impl->aliasFor(charset);
-    auto it = m_impl->fingerprints.find(alias);
-    return (it != m_impl->fingerprints.end()) ? it->second : 0;
+    auto fp = [this](const std::string& alias) -> uint64_t {
+        auto it = m_impl->fingerprints.find(alias);
+        return (it != m_impl->fingerprints.end()) ? it->second : 0;
+    };
+    const std::string main = m_impl->aliasFor(charset);
+    const std::string letters = m_impl->messageAliasFor(charset);
+    uint64_t h = fp(main);
+    if (letters != main) h = (h ^ fp(letters)) * 0x100000001b3ULL;  // both fonts the atlas is drawn from
+    return h;
 }
 
 // Everything but the pixels: cell and step sizes, colour variants and brightness levels, the GPU texture-size
@@ -182,13 +192,16 @@ bool GlyphAtlas::layout(Color color, std::string_view colorMode, int fontSize, s
     m_glyphCount = static_cast<int>(chars.size());
 
     FT_Face face = m_impl ? m_impl->faceFor(charset) : nullptr;
+    FT_Face letterFace = m_impl ? m_impl->messageFaceFor(charset) : nullptr;
 
+    // The cell is a line of the font tall (at least the font size); with two faces (snowflakes + letters), of the
+    // taller one.
     int cellH = fontSize;
-    if (face != nullptr) {
-        if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fontSize)) == 0) {
+    for (FT_Face f : {face, letterFace}) {
+        if (f != nullptr && FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(fontSize)) == 0) {
             // FT_Size_Metrics::height is 26.6 fixed point (>> 6 = pixels).
-            const int ftHeight = static_cast<int>(face->size->metrics.height >> 6);
-            cellH = std::max(ftHeight, fontSize);
+            const int ftHeight = static_cast<int>(f->size->metrics.height >> 6);
+            cellH = std::max(cellH, ftHeight);
         }
     }
     m_glyphH = cellH;
@@ -241,6 +254,10 @@ bool GlyphAtlas::layout(Color color, std::string_view colorMode, int fontSize, s
             const float l = (kNeonHues[i] >= 50.0f && kNeonHues[i] <= 80.0f) ? 0.85f : 0.75f;
             colors.push_back(hslToColor(h, 1.0f, l));
         }
+    } else if (const FixedPalette palette = fixedPalette(colorMode); palette.count > 0) {
+        m_colorVariants = palette.count;
+        m_brightnessLevels = FIXED_PALETTE_BRIGHTNESS;
+        colors.assign(palette.colors, palette.colors + palette.count);
     } else {
         m_brightnessLevels = SINGLE_BRIGHTNESS;
         m_colorVariants = 1;
@@ -385,9 +402,10 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
     const int atlasH = m_atlasH;
 
     FT_Face face = m_impl ? m_impl->faceFor(charset) : nullptr;
-    if (face != nullptr && m_rasterFontSize != fontSize) {
-        // the texture-size clamp shrank the cells: raster at the same fraction of the font size
-        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(m_rasterFontSize));
+    FT_Face letterFace = m_impl ? m_impl->messageFaceFor(charset) : nullptr;  // the message letters' face
+    for (FT_Face f : {face, letterFace}) {
+        // at the raster size: smaller than the font size when the texture-size clamp shrank the cells
+        if (f != nullptr) FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(m_rasterFontSize));
     }
 
     // Allocate transparent canvas. Format = ARGB premul, BGRA byte order in
@@ -400,12 +418,12 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
     // Composite a single FreeType-rendered glyph (8-bit alpha) into the atlas
     // cell at (cellX, cellY). Visually centers the rendered bbox within the
     // square cell — mimics UCR3's `p.drawText(rect, AlignCenter, char)`.
-    auto rasterCell = [&](int cellX, int cellY, char32_t cp, Color penColor) {
-        if (face == nullptr) return;
-        if (FT_Load_Char(face, static_cast<FT_ULong>(cp), FT_LOAD_DEFAULT) != 0) return;
-        if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0) return;
+    auto rasterCell = [&](FT_Face cellFace, int cellX, int cellY, char32_t cp, Color penColor) {
+        if (cellFace == nullptr) return;
+        if (FT_Load_Char(cellFace, static_cast<FT_ULong>(cp), FT_LOAD_DEFAULT) != 0) return;
+        if (FT_Render_Glyph(cellFace->glyph, FT_RENDER_MODE_NORMAL) != 0) return;
 
-        const FT_Bitmap& bm = face->glyph->bitmap;
+        const FT_Bitmap& bm = cellFace->glyph->bitmap;
         if (bm.buffer == nullptr || bm.pixel_mode != FT_PIXEL_MODE_GRAY) return;
 
         const int gw = static_cast<int>(bm.width);
@@ -445,15 +463,15 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
             };
             const int cellY = (cv * m_brightnessLevels + b) * m_glyphH;
             for (int g = 0; g < m_glyphCount; ++g)
-                rasterCell(g * m_glyphW, cellY, chars[static_cast<size_t>(g)], penColor);
+                rasterCell(face, g * m_glyphW, cellY, chars[static_cast<size_t>(g)], penColor);
             for (int g = 0; g < msgGlyphCount; ++g)
-                rasterCell((m_messageGlyphOffset + g) * m_glyphW, cellY, CHARS_MESSAGE[static_cast<size_t>(g)],
-                           penColor);
+                rasterCell(letterFace, (m_messageGlyphOffset + g) * m_glyphW, cellY,
+                           CHARS_MESSAGE[static_cast<size_t>(g)], penColor);
         }
     }
 
-    if (face != nullptr && m_rasterFontSize != fontSize) {
-        FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fontSize));  // leave the face at the requested size
+    for (FT_Face f : {face, letterFace}) {
+        if (f != nullptr) FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(fontSize));  // leave faces at the font size
     }
 }
 

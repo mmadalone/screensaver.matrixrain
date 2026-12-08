@@ -23,10 +23,13 @@ matrixrain_add_test(wipe    test_wipe.cpp)
 matrixrain_add_test(atlas   test_atlas.cpp)
 matrixrain_add_test(occlusion test_occlusion.cpp)
 matrixrain_add_test(bursts  test_bursts.cpp)
+matrixrain_add_test(countdown test_countdown.cpp)
+matrixrain_add_test(themes  test_themes.cpp)
 # The bundled font (the cache bug needs a real line height) and a scratch directory for cache files
 foreach(t test_atlas test_occlusion)
 target_compile_definitions(${t} PRIVATE
     MATRIXRAIN_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/../../kodi-addons/screensaver.matrixrain/resources/fonts/NotoSansMonoCJKjp.otf"
+    MATRIXRAIN_TEST_SYMBOLS_FONT="${CMAKE_CURRENT_SOURCE_DIR}/../../kodi-addons/screensaver.matrixrain/resources/fonts/NotoSansSymbols2-snow.ttf"
     MATRIXRAIN_TEST_TMPDIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")
 endforeach()
 

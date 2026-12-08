@@ -20,6 +20,8 @@ extern const std::u32string CHARS_KATAKANA;
 extern const std::u32string CHARS_ASCII;
 extern const std::u32string CHARS_BINARY;
 extern const std::u32string CHARS_DIGITS;
+// Snowfall theme: snowflakes (three times as often) and stars, from the "symbols" font (Noto Sans Symbols 2 subset).
+extern const std::u32string CHARS_SNOW;
 extern const std::u32string CHARS_MESSAGE;
 
 // Resolve charset name to its glyph code-point list. Mirrors GlyphAtlas::

@@ -31,12 +31,14 @@
 #include "matrixrain/AtlasBuilder.h"
 #include "matrixrain/BurstDirector.h"
 #include "matrixrain/Charsets.h"
+#include "matrixrain/Countdown.h"
 #include "matrixrain/GlyphAtlas.h"
 #include "matrixrain/GravityDirection.h"
 #include "matrixrain/LayerPipeline.h"
 #include "matrixrain/RainSimulation.h"
 #include "matrixrain/SingleLayerRenderer.h"
 #include "matrixrain/StepClock.h"
+#include "matrixrain/Theme.h"
 #include "matrixrain/Types.h"
 #include "matrixrain/Vertex.h"
 
@@ -129,6 +131,13 @@ private:
     bool uploadImageToTexture(GLuint tex, const matrixrain::Image& img, const char* what);
     // Builds the single-layer atlas into m_atlas and uploads it to m_atlasTex.
     bool buildSingleAtlas(const matrixrain::AtlasInputs& in, bool upload);
+    // Loads the add-on's fonts into a GlyphAtlas or the LayerPipeline: the letters font as "cjk" and "mono", the
+    // Snowfall theme's snowflakes as "symbols". False when the letters font fails (the snowflakes alone are logged:
+    // without them only the snow characters are blank).
+    template <typename Target>
+    bool loadAddonFonts(Target& target);
+    // Once a minute: on a new day, the messages' countdowns are expanded again (the theme stays for the showing).
+    void checkDate(std::chrono::steady_clock::time_point now);
 
     // Fan out current snapshot to RainSimulation + LayerPipeline + GravityDirection.
     void applyConfigToEngine();
@@ -186,6 +195,7 @@ private:
     // steps and Auto-rotate ticks (fixed-step banks; Auto-rotate on its own 50 ms clock as on the remote).
     std::chrono::steady_clock::time_point m_lastFrameTime{};
     matrixrain::StepClock                 m_clock;
+    std::chrono::steady_clock::time_point m_nextDateCheck{};
 
     // Random bursts (the remote's tap effects, played by themselves)
     matrixrain::BurstScheduler m_bursts;
@@ -195,6 +205,7 @@ private:
     bool m_haveAtlas{false};
 
     std::string m_fontPath;
+    std::string m_symbolsFontPath;
     std::string m_atlasCacheDir;
 };
 
@@ -223,11 +234,18 @@ bool CMatrixRainScreensaver::Start() {
     kodi::Log(ADDON_LOG_INFO, "matrixrain: Start() w=%d h=%d", Width(), Height());
 
     // 1. Pull current settings.
-    m_config->refreshFromKodi();
+    m_config->refreshFromKodi(matrixrain::localToday());
     m_lastLayersEnabled = m_config->layersEnabled();
+    m_nextDateCheck = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    if (m_config->malformedMessageCount() > 0) {
+        kodi::Log(ADDON_LOG_WARNING,
+                  "matrixrain: %d message(s) with a countdown that is not {DD-MM|text}: shown as written",
+                  m_config->malformedMessageCount());
+    }
 
     // 2. Resolve asset paths.
-    m_fontPath      = kodi::addon::GetAddonPath("resources/fonts/NotoSansMonoCJKjp.otf");
+    m_fontPath        = kodi::addon::GetAddonPath("resources/fonts/NotoSansMonoCJKjp.otf");
+    m_symbolsFontPath = kodi::addon::GetAddonPath("resources/fonts/NotoSansSymbols2-snow.ttf");
     m_atlasCacheDir = kodi::addon::GetUserPath("atlas_cache");
     kodi::vfs::CreateDirectory(m_atlasCacheDir);
     {
@@ -266,8 +284,7 @@ bool CMatrixRainScreensaver::Start() {
 
     // 5. LayerPipeline pre-load (always loads fonts; build is deferred).
     m_layerPipeline.setEnabled(m_config->layersEnabled());
-    m_layerPipeline.loadFont("cjk",  m_fontPath);
-    m_layerPipeline.loadFont("mono", m_fontPath);
+    loadAddonFonts(m_layerPipeline);
 
     // 6. Initial atlas build (single or layered per setting).
     if (!rebuildAtlas()) {
@@ -300,9 +317,10 @@ bool CMatrixRainScreensaver::Start() {
     GLint glMaxTex = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMaxTex);
     kodi::Log(ADDON_LOG_INFO,
-              "matrixrain: Start ok (mode=%s charset=%s size=%d layers=%d depth=%d) "
+              "matrixrain: Start ok (theme=%s mode=%s charset=%s size=%d layers=%d depth=%d) "
               "atlasW=%d atlasH=%d glyphCount=%d variants=%d brightness=%d "
               "GL_MAX_TEXTURE_SIZE=%d",
+              matrixrain::themeId(m_config->activeTheme()),
               m_config->colorMode().c_str(), m_config->charset().c_str(),
               m_config->fontSize(),
               m_config->layersEnabled() ? 1 : 0,
@@ -394,13 +412,30 @@ bool CMatrixRainScreensaver::uploadImageToTexture(GLuint tex, const matrixrain::
     return true;
 }
 
+template <typename Target>
+bool CMatrixRainScreensaver::loadAddonFonts(Target& target) {
+    bool fontOk = target.loadFont("cjk", m_fontPath);
+    fontOk      = target.loadFont("mono", m_fontPath) && fontOk;
+    if (!fontOk) kodi::Log(ADDON_LOG_ERROR, "matrixrain: failed to load font %s", m_fontPath.c_str());
+    if (!target.loadFont("symbols", m_symbolsFontPath))
+        kodi::Log(ADDON_LOG_ERROR, "matrixrain: failed to load font %s", m_symbolsFontPath.c_str());
+    return fontOk;
+}
+
+void CMatrixRainScreensaver::checkDate(std::chrono::steady_clock::time_point now) {
+    if (now < m_nextDateCheck) return;
+    m_nextDateCheck = now + std::chrono::minutes(1);
+    const matrixrain::LocalDate today = matrixrain::localToday();
+    std::lock_guard<std::mutex> lock(m_settingsMutex);
+    if (today == m_config->today()) return;
+    m_config->setToday(today);
+    m_settingsDirty.store(true, std::memory_order_release);  // applied with the next frame's settings
+    kodi::Log(ADDON_LOG_INFO, "matrixrain: new day %04d-%02d-%02d: message countdowns updated", today.year,
+              today.month, today.day);
+}
+
 bool CMatrixRainScreensaver::buildSingleAtlas(const matrixrain::AtlasInputs& in, bool upload) {
-    bool fontOk = m_atlas.loadFont("cjk",  m_fontPath);
-    fontOk      = m_atlas.loadFont("mono", m_fontPath) && fontOk;
-    if (!fontOk) {
-        kodi::Log(ADDON_LOG_ERROR, "matrixrain: failed to load font %s", m_fontPath.c_str());
-        return false;
-    }
+    if (!loadAddonFonts(m_atlas)) return false;
     const matrixrain::AtlasBuildResult r = matrixrain::AtlasBuilder::buildSingle(m_atlas, in, m_atlasCacheDir);
     if (!m_atlas.isBuilt()) return false;
     if (upload && !uploadImageToTexture(m_atlasTex, m_atlas.image(), "atlas")) return false;
@@ -568,8 +603,7 @@ void CMatrixRainScreensaver::Render() {
             if (target != m_lastLayersEnabled) {
                 m_layerPipeline.setEnabled(target);
                 if (target) {
-                    m_layerPipeline.loadFont("cjk",  m_fontPath);
-                    m_layerPipeline.loadFont("mono", m_fontPath);
+                    loadAddonFonts(m_layerPipeline);
                 }
                 m_lastLayersEnabled = target;
                 m_atlasDirty.store(true, std::memory_order_release);
@@ -596,6 +630,7 @@ void CMatrixRainScreensaver::Render() {
     //    faster than the frame rate, and Auto-rotate on its own 50 ms clock whatever the rain speed.
     {
         const auto now = std::chrono::steady_clock::now();
+        checkDate(now);
         const int64_t elapsedUs =
             std::chrono::duration_cast<std::chrono::microseconds>(now - m_lastFrameTime).count();
         m_lastFrameTime = now;

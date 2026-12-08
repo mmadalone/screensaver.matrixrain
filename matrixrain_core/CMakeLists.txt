@@ -36,6 +36,7 @@ add_library(matrixrain_core STATIC
     src/AtlasBuilder.cpp
     src/BurstDirector.cpp
     src/Charsets.cpp
+    src/Countdown.cpp
     src/GlitchEngine.cpp
     src/GlyphAtlas.cpp
     src/GravityDirection.cpp
@@ -45,6 +46,7 @@ add_library(matrixrain_core STATIC
     src/Palette.cpp
     src/RainSimulation.cpp
     src/SingleLayerRenderer.cpp
+    src/Theme.cpp
     src/Vertex.cpp
 )
 

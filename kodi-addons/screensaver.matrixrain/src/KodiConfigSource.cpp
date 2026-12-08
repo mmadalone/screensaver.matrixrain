@@ -35,6 +35,8 @@ struct SettingTable {
     using D = KodiConfigSource::SettingDesc;
     using K = KodiConfigSource;
     static constexpr unsigned A = K::kRebuildAtlas;
+    // A theme setting: the theme is picked again, which can change the glyph images and switch the Rain layers
+    static constexpr unsigned T = K::kRebuildAtlas | K::kLayersToggle | K::kTheme;
 
     static constexpr D I(const char* id, int def, int lo, int hi, int K::*f, unsigned eff = 0) {
         return D{id, D::Int, def, lo, hi, nullptr, eff, f, nullptr, nullptr, -1};
@@ -53,6 +55,8 @@ struct SettingTable {
     static const D kSettings[];
 
     static const D* find(const std::string& id);
+    // The row number of a setting the code knows to be in the table
+    static std::size_t rowOf(const char* id) { return static_cast<std::size_t>(find(id) - kSettings); }
 
     static void setInt(K& k, const D& d, int v) { k.*(d.intField) = std::clamp(v, d.minInt, d.maxInt); }
     static void setBool(K& k, const D& d, bool v) {
@@ -60,10 +64,28 @@ struct SettingTable {
         else k.*(d.boolField) = v;
     }
     static void setStr(K& k, const D& d, const std::string& v) { k.*(d.strField) = v; }
+
+    // A stored value into the row's field
+    static void setStored(K& k, const D& d, const K::Stored& v) {
+        switch (d.kind) {
+            case D::Int:  setInt(k, d, v.i); break;
+            case D::Bool: setBool(k, d, v.i != 0); break;
+            case D::Str:  setStr(k, d, v.s); break;
+        }
+    }
 };
 
 // The ranges are the engine's: a slider never offers a value the engine would clamp (1.0.0 did).
 const SettingTable::D SettingTable::kSettings[] = {
+    // Christmas themes
+    S("themeMode", "season", &K::m_themeMode, T),
+    S("theme", "snowfall", &K::m_theme, T),
+    S("themeScope", "full", &K::m_themeScope, T),
+    B("christmasCountdown", true, &K::m_christmasCountdown, T),
+    I("seasonStartDay", 1, 1, 31, &K::m_seasonStartDay, T),
+    I("seasonStartMonth", 12, 1, 12, &K::m_seasonStartMonth, T),
+    I("seasonEndDay", 6, 1, 31, &K::m_seasonEndDay, T),
+    I("seasonEndMonth", 1, 1, 12, &K::m_seasonEndMonth, T),
     // General -> Palette
     S("colorMode", "green", &K::m_colorMode, A),
     S("color", "FF00FF41", &K::m_color, A),
@@ -170,34 +192,92 @@ const SettingTable::D* SettingTable::find(const std::string& id) {
 
 int KodiConfigSource::settingCount() { return static_cast<int>(std::size(SettingTable::kSettings)); }
 
-KodiConfigSource::KodiConfigSource() = default;
+KodiConfigSource::KodiConfigSource() : m_stored(std::size(SettingTable::kSettings)) {
+    // Until the first refresh: every row at its default
+    for (std::size_t r = 0; r < m_stored.size(); ++r) {
+        const SettingDesc& d = SettingTable::kSettings[r];
+        if (d.kind == SettingDesc::Str) m_stored[r].s = d.defStr;
+        else m_stored[r].i = d.defInt;
+    }
+}
 
-void KodiConfigSource::refreshFromKodi() {
-    for (const SettingDesc& d : SettingTable::kSettings) {
+void KodiConfigSource::refreshFromKodi(const matrixrain::LocalDate& today) {
+    for (std::size_t r = 0; r < m_stored.size(); ++r) {
+        const SettingDesc& d = SettingTable::kSettings[r];
+        Stored& v = m_stored[r];
         switch (d.kind) {
             case SettingDesc::Int:
-                SettingTable::setInt(*this, d, kodi::addon::GetSettingInt(d.id, d.defInt));
+                v.i = std::clamp(kodi::addon::GetSettingInt(d.id, d.defInt), d.minInt, d.maxInt);
                 break;
             case SettingDesc::Bool:
-                SettingTable::setBool(*this, d, kodi::addon::GetSettingBoolean(d.id, d.defInt != 0));
+                v.i = kodi::addon::GetSettingBoolean(d.id, d.defInt != 0) ? 1 : 0;
                 break;
             case SettingDesc::Str:
-                SettingTable::setStr(*this, d, kodi::addon::GetSettingString(d.id, d.defStr));
+                v.s = kodi::addon::GetSettingString(d.id, d.defStr);
                 break;
         }
+        if (d.effect & kTheme) SettingTable::setStored(*this, d, v);  // pickTheme reads these fields
     }
+    m_today = today;
+    pickTheme();
+    recomputeEffective();
     if (m_onChanged) m_onChanged();
 }
 
 unsigned KodiConfigSource::apply(const std::string& name, const kodi::addon::CSettingValue& value) {
     const SettingDesc* d = SettingTable::find(name);
     if (d == nullptr) return kUnknown;
+    Stored& v = m_stored[static_cast<std::size_t>(d - SettingTable::kSettings)];
     switch (d->kind) {
-        case SettingDesc::Int:  SettingTable::setInt(*this, *d, value.GetInt()); break;
-        case SettingDesc::Bool: SettingTable::setBool(*this, *d, value.GetBoolean()); break;
-        case SettingDesc::Str:  SettingTable::setStr(*this, *d, value.GetString()); break;
+        case SettingDesc::Int:  v.i = std::clamp(value.GetInt(), d->minInt, d->maxInt); break;
+        case SettingDesc::Bool: v.i = value.GetBoolean() ? 1 : 0; break;
+        case SettingDesc::Str:  v.s = value.GetString(); break;
     }
+    if (d->effect & kTheme) {
+        SettingTable::setStored(*this, *d, v);
+        pickTheme();
+    }
+    recomputeEffective();
     return d->effect;
+}
+
+void KodiConfigSource::setToday(const matrixrain::LocalDate& today) {
+    m_today = today;
+    recomputeEffective();
+}
+
+void KodiConfigSource::pickTheme() {
+    m_activeTheme = matrixrain::activeTheme(
+        matrixrain::themeModeFromId(m_themeMode), matrixrain::themeFromId(m_theme),
+        matrixrain::DayMonth{m_seasonStartDay, m_seasonStartMonth},
+        matrixrain::DayMonth{m_seasonEndDay, m_seasonEndMonth}, m_today);
+}
+
+void KodiConfigSource::recomputeEffective() {
+    // 1. The owner's values
+    for (std::size_t r = 0; r < m_stored.size(); ++r)
+        SettingTable::setStored(*this, SettingTable::kSettings[r], m_stored[r]);
+
+    // 2. The theme's, in order (a later row for the same setting wins); full-look rows only in that scope
+    const matrixrain::ThemeScope scope = matrixrain::themeScopeFromId(m_themeScope);
+    for (const matrixrain::SettingOverride& o : matrixrain::themeOverrides(m_activeTheme)) {
+        if (o.fullLookOnly && scope != matrixrain::ThemeScope::FullLook) continue;
+        const SettingDesc* d = SettingTable::find(o.id);
+        if (d == nullptr || (d->effect & kTheme)) continue;  // tools/settings_check.py rules both out
+        Stored v;
+        if (o.text != nullptr) v.s = o.text;
+        else v.i = o.value;
+        if ((d->kind == SettingDesc::Str) != (o.text != nullptr)) continue;  // type mismatch: also checked there
+        SettingTable::setStored(*this, *d, v);
+    }
+
+    // 3. The messages: the theme's list (greetings, Christmas countdown in season), countdown tokens expanded
+    const bool countdown = m_activeTheme != matrixrain::Theme::None && m_christmasCountdown &&
+                           matrixrain::inSeason(m_today, matrixrain::DayMonth{m_seasonStartDay, m_seasonStartMonth},
+                                                matrixrain::DayMonth{m_seasonEndDay, m_seasonEndMonth});
+    const std::string& own = m_stored[SettingTable::rowOf("messages")].s;
+    m_messages = matrixrain::expandMessageList(
+        matrixrain::themeMessages(m_activeTheme, scope, countdown, own, m_today), m_today, &m_malformedMessages);
 }
 
 int KodiConfigSource::glitchDirMask() const {

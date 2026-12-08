@@ -1717,4 +1717,30 @@ End of Appendix H.
 
 End of Appendix I.
 
+---
+
+# Appendix J — 1.2.0: Christmas themes and date countdowns (2026-12-08)
+
+Owner decisions: all five proposed themes; greetings in English, Spanish and Catalan; theme mode Off / Always / In
+season / In season rotating, default in season with Snowfall; season dates configurable (default 1 Dec – 6 Jan); scope
+full look (default) or colours only; countdowns as a general message feature with a text for the day itself.
+
+- **Engine** (`matrixrain_core`, tested): fixed palettes `snow`, `candy`, `lights` (`fixedPalette`, `isMultiHueMode`,
+  10 brightness levels); charset `snow` drawn from a new font alias "symbols", with the message letters from the
+  letters font (per-block faces; the cache key's font fingerprint covers both); `Countdown` (`{DD-MM|text}`, `ONE/MANY`,
+  29-02, malformed tokens shown as written); `Theme` (season window over New Year, daily rotation, each theme's setting
+  values with a calm base, EN/ES/CA greetings, Christmas countdown → Christmas → New Year texts).
+- **Add-on**: category "Christmas themes" (8 settings); `KodiConfigSource` keeps Kodi's stored values per table row and
+  lays the active theme over them (never written back); messages expanded for today; `main.cpp` loads the symbols
+  font into both atlases, logs `theme=` at Start, re-expands countdowns on a new day (checked once a minute).
+- **Font**: `NotoSansSymbols2-snow.ttf`, a 13-glyph subset (5.7 KB) of Noto Sans Symbols 2 2.003 (Debian
+  fonts-noto-core), SIL OFL 1.1, licence file alongside.
+- **Changed from the pitch**: Christmas Lights is multicoloured columns with twinkle flashes and multicoloured
+  ripples/squares (the rain and the bursts share one palette), not green rain with coloured bulbs.
+- **Tests**: 12 engine suites (new: countdown, themes; atlas: snow glyphs and letters have ink, palettes draw their
+  colours, new palettes' layer images fit 4096 at fonts 16-64, cache key covers the symbols font); `settings_check`
+  also validates all 66 theme values against settings.xml.
+
+End of Appendix J.
+
 End of plan.
