@@ -24,7 +24,7 @@ customization. Dismisses on any input like every other Kodi screensaver.
 - 12 color modes — `green`, `blue`, `red`, `amber`, `white`, `purple`, `rainbow`,
   `rainbow gradient`, `neon`, `snow`, `candy`, `lights` — plus `custom` (Kodi's colour picker).
 - 5 charsets — `katakana` (classic Matrix, all 46 kana), `ascii`, `binary`, `digits`,
-  `snow` (snowflakes and stars).
+  `snow` (the katakana with a snowflake about one character in 15).
 - Christmas themes laid over your settings without changing them — Snowfall, Candy Cane,
   Christmas Lights, Season's Greetings — always, in season (default 1 Dec – 6 Jan, on by
   default) or a different one each day; full look or colours only; Christmas countdown

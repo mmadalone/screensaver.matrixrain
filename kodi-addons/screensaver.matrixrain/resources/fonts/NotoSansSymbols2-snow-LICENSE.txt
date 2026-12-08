@@ -1,7 +1,7 @@
 
 A subset of Noto Sans Symbols 2 Regular, version 2.003, as packaged by Debian (fonts-noto-core 20201225-2,
-from https://github.com/notofonts/symbols): only the 13 snowflake and star characters of the Matrix screensaver's
-Snowfall theme, made with fontTools.subset. It is a Modified Version in the terms of the licence below and keeps
+from https://github.com/notofonts/symbols): only the three snowflakes (U+2744-2746) the Matrix screensaver mixes
+into its katakana for the Snowfall theme, made with fontTools.subset. It is a Modified Version in the terms of the licence below and keeps
 the font's copyright notice:
 
     Copyright 2017 Google Inc. All Rights Reserved.

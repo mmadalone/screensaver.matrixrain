@@ -1726,14 +1726,16 @@ season / In season rotating, default in season with Snowfall; season dates confi
 full look (default) or colours only; countdowns as a general message feature with a text for the day itself.
 
 - **Engine** (`matrixrain_core`, tested): fixed palettes `snow`, `candy`, `lights` (`fixedPalette`, `isMultiHueMode`,
-  10 brightness levels); charset `snow` drawn from a new font alias "symbols", with the message letters from the
-  letters font (per-block faces; the cache key's font fingerprint covers both); `Countdown` (`{DD-MM|text}`, `ONE/MANY`,
+  10 brightness levels); charset `snow` = the katakana plus four snowflakes (about 1 in 15; owner's choice after the first
+  version's pure snowflakes-and-stars rain looked "not matrixy at all"), each character drawn from the font that has
+  it (the kana from "cjk", the flakes from a new alias "symbols"; the cache key's font fingerprint covers every font
+  used, and is unchanged for charsets drawn from one font); `Countdown` (`{DD-MM|text}`, `ONE/MANY`,
   29-02, malformed tokens shown as written); `Theme` (season window over New Year, daily rotation, each theme's setting
   values with a calm base, EN/ES/CA greetings, Christmas countdown → Christmas → New Year texts).
 - **Add-on**: category "Christmas themes" (8 settings); `KodiConfigSource` keeps Kodi's stored values per table row and
   lays the active theme over them (never written back); messages expanded for today; `main.cpp` loads the symbols
   font into both atlases, logs `theme=` at Start, re-expands countdowns on a new day (checked once a minute).
-- **Font**: `NotoSansSymbols2-snow.ttf`, a 13-glyph subset (5.7 KB) of Noto Sans Symbols 2 2.003 (Debian
+- **Font**: `NotoSansSymbols2-snow.ttf`, a 3-glyph subset (❄ ❅ ❆) of Noto Sans Symbols 2 2.003 (Debian
   fonts-noto-core), SIL OFL 1.1, licence file alongside.
 - **Changed from the pitch**: Christmas Lights is multicoloured columns with twinkle flashes and multicoloured
   ripples/squares (the rain and the bursts share one palette), not green rain with coloured bulbs.

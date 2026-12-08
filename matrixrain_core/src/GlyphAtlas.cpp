@@ -15,6 +15,7 @@
 #include FT_FREETYPE_H
 
 #include <algorithm>
+#include <vector>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -91,28 +92,45 @@ struct GlyphAtlas::Impl {
         if (library) FT_Done_FreeType(library);
     }
 
-    // Charset → font alias. CJK katakana goes to the "cjk" face, the snowflakes to "symbols", everything else (ascii,
+    // Charset → its font alias. Katakana (also with snowflakes) goes to the "cjk" face, everything else (ascii,
     // binary, digits) to "mono". The first of preferred, "mono", "cjk" that is loaded, or "" when none is.
     std::string aliasFor(std::string_view charset) const {
-        const char* preferred = (charset == "snow") ? "symbols"
-                              : (charset == "katakana" || charset == "cjk") ? "cjk" : "mono";
+        const char* preferred = (charset == "katakana" || charset == "cjk" || charset == "snow") ? "cjk" : "mono";
         for (const char* alias : {preferred, "mono", "cjk"})
             if (faces.count(alias) != 0) return alias;
         return std::string();
-    }
-
-    // The face the message letters (A-Z 0-9 space) are drawn with: the charset's own face, except for charsets
-    // whose font has no letters (the snowflakes), which take the "mono" face.
-    std::string messageAliasFor(std::string_view charset) const {
-        return (charset == "snow") ? aliasFor("ascii") : aliasFor(charset);
     }
 
     FT_Face faceByAlias(const std::string& alias) const {
         auto it = faces.find(alias);
         return (it != faces.end()) ? it->second : nullptr;
     }
-    FT_Face faceFor(std::string_view charset) const { return faceByAlias(aliasFor(charset)); }
-    FT_Face messageFaceFor(std::string_view charset) const { return faceByAlias(messageAliasFor(charset)); }
+
+    // The alias a character is drawn from: the charset's font (`main`) when it has the character, else the first
+    // loaded font that has it ("symbols" for the snowflakes), else `main` (a blank cell).
+    std::string aliasForChar(const std::string& main, char32_t cp) const {
+        auto has = [&](const std::string& alias) {
+            FT_Face f = faceByAlias(alias);
+            return f != nullptr && FT_Get_Char_Index(f, static_cast<FT_ULong>(cp)) != 0;
+        };
+        if (has(main)) return main;
+        for (const char* alias : {"symbols", "mono", "cjk"})
+            if (alias != main && has(alias)) return alias;
+        return main;
+    }
+
+    // Every alias a charset's atlas is drawn from (its characters, then the message letters), the charset's own
+    // first. One alias for every charset whose font has all its characters.
+    std::vector<std::string> aliasesUsed(std::string_view charset) const {
+        const std::string main = aliasFor(charset);
+        std::vector<std::string> out{main};
+        for (const std::u32string* chars : {&charsetString(charset), &CHARS_MESSAGE})
+            for (char32_t cp : *chars) {
+                std::string alias = aliasForChar(main, cp);
+                if (std::find(out.begin(), out.end(), alias) == out.end()) out.push_back(std::move(alias));
+            }
+        return out;
+    }
 };
 
 GlyphAtlas::GlyphAtlas() : m_impl(std::make_unique<Impl>()) {}
@@ -165,10 +183,11 @@ uint64_t GlyphAtlas::fontFingerprint(std::string_view charset) const {
         auto it = m_impl->fingerprints.find(alias);
         return (it != m_impl->fingerprints.end()) ? it->second : 0;
     };
-    const std::string main = m_impl->aliasFor(charset);
-    const std::string letters = m_impl->messageAliasFor(charset);
-    uint64_t h = fp(main);
-    if (letters != main) h = (h ^ fp(letters)) * 0x100000001b3ULL;  // both fonts the atlas is drawn from
+    // Every font the atlas is drawn from (the snowflakes: katakana + symbols). One font: its own fingerprint, so the
+    // cache files of charsets drawn from one font keep their keys.
+    const std::vector<std::string> aliases = m_impl->aliasesUsed(charset);
+    uint64_t h = fp(aliases.front());
+    for (std::size_t i = 1; i < aliases.size(); ++i) h = (h ^ fp(aliases[i])) * 0x100000001b3ULL;
     return h;
 }
 
@@ -191,13 +210,12 @@ bool GlyphAtlas::layout(Color color, std::string_view colorMode, int fontSize, s
     const std::u32string& chars = charsetString(charset);
     m_glyphCount = static_cast<int>(chars.size());
 
-    FT_Face face = m_impl ? m_impl->faceFor(charset) : nullptr;
-    FT_Face letterFace = m_impl ? m_impl->messageFaceFor(charset) : nullptr;
-
-    // The cell is a line of the font tall (at least the font size); with two faces (snowflakes + letters), of the
-    // taller one.
+    // The cell is a line of the font tall (at least the font size); with several fonts (katakana + snowflakes), of
+    // the tallest.
     int cellH = fontSize;
-    for (FT_Face f : {face, letterFace}) {
+    const std::vector<std::string> aliases = m_impl ? m_impl->aliasesUsed(charset) : std::vector<std::string>{};
+    for (const std::string& alias : aliases) {
+        FT_Face f = m_impl->faceByAlias(alias);
         if (f != nullptr && FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(fontSize)) == 0) {
             // FT_Size_Metrics::height is 26.6 fixed point (>> 6 = pixels).
             const int ftHeight = static_cast<int>(f->size->metrics.height >> 6);
@@ -401,11 +419,18 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
     const int atlasW = m_atlasW;
     const int atlasH = m_atlasH;
 
-    FT_Face face = m_impl ? m_impl->faceFor(charset) : nullptr;
-    FT_Face letterFace = m_impl ? m_impl->messageFaceFor(charset) : nullptr;  // the message letters' face
-    for (FT_Face f : {face, letterFace}) {
+    // Each character's face: the charset's font, or the one that has the character (the snowflakes)
+    const std::string mainAlias = m_impl ? m_impl->aliasFor(charset) : std::string();
+    auto faceOf = [&](char32_t cp) -> FT_Face {
+        return m_impl ? m_impl->faceByAlias(m_impl->aliasForChar(mainAlias, cp)) : nullptr;
+    };
+    std::vector<FT_Face> usedFaces;
+    if (m_impl)
+        for (const std::string& alias : m_impl->aliasesUsed(charset))
+            if (FT_Face f = m_impl->faceByAlias(alias)) usedFaces.push_back(f);
+    for (FT_Face f : usedFaces) {
         // at the raster size: smaller than the font size when the texture-size clamp shrank the cells
-        if (f != nullptr) FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(m_rasterFontSize));
+        FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(m_rasterFontSize));
     }
 
     // Allocate transparent canvas. Format = ARGB premul, BGRA byte order in
@@ -462,17 +487,18 @@ void GlyphAtlas::build(Color color, std::string_view colorMode,
                 255
             };
             const int cellY = (cv * m_brightnessLevels + b) * m_glyphH;
-            for (int g = 0; g < m_glyphCount; ++g)
-                rasterCell(face, g * m_glyphW, cellY, chars[static_cast<size_t>(g)], penColor);
-            for (int g = 0; g < msgGlyphCount; ++g)
-                rasterCell(letterFace, (m_messageGlyphOffset + g) * m_glyphW, cellY,
-                           CHARS_MESSAGE[static_cast<size_t>(g)], penColor);
+            for (int g = 0; g < m_glyphCount; ++g) {
+                const char32_t cp = chars[static_cast<size_t>(g)];
+                rasterCell(faceOf(cp), g * m_glyphW, cellY, cp, penColor);
+            }
+            for (int g = 0; g < msgGlyphCount; ++g) {
+                const char32_t cp = CHARS_MESSAGE[static_cast<size_t>(g)];
+                rasterCell(faceOf(cp), (m_messageGlyphOffset + g) * m_glyphW, cellY, cp, penColor);
+            }
         }
     }
 
-    for (FT_Face f : {face, letterFace}) {
-        if (f != nullptr) FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(fontSize));  // leave faces at the font size
-    }
+    for (FT_Face f : usedFaces) FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(fontSize));  // back to the font size
 }
 
 void GlyphAtlas::buildMetricsOnly(Color color, std::string_view colorMode,

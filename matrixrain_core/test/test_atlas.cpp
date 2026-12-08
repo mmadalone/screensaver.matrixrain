@@ -201,8 +201,8 @@ TEST_CASE(cacheKeyDiffers) {
     GlyphAtlas noFont;
     CHECK_EQ(noFont.fontFingerprint("katakana"), uint64_t{0});
 
-    // The snowflakes are drawn from two fonts (symbols + the message letters' mono): the key covers both, so a new
-    // symbols font file gets new character images.
+    // The snow charset is drawn from two fonts (the kana's and the snowflakes' "symbols"): the key covers both, so a
+    // new symbols font file gets new character images; charsets drawn from one font keep that font's fingerprint.
     GlyphAtlas withSymbols;
     CHECK(loadAllFonts(withSymbols));
     CHECK(withSymbols.fontFingerprint("snow") != 0);
@@ -272,8 +272,8 @@ TEST_CASE(pruneCacheDir) {
 
 // The bundled font draws every character of every set: the 46 katakana (1.0.0's subset lacked ヲ and ン, drawn
 // blank), the digits, A-Z and the message letters. Each glyph's cell has ink, except the message space.
-// Every cell has ink: the rain's characters and, after them, the message letters A-Z 0-9 (for the snowflakes from the
-// letters font, as the symbols font has none).
+// Every cell has ink: the rain's characters and, after them, the message letters A-Z 0-9 (for "snow" the kana and
+// letters from the katakana font, the flakes from the symbols font).
 TEST_CASE(bundledFontHasEveryGlyph) {
     for (const char* charset : {"katakana", "ascii", "binary", "digits", "snow"}) {
         GlyphAtlas a;

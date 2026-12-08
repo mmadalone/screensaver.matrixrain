@@ -23,10 +23,9 @@ const std::u32string CHARS_KATAKANA = U"アイウエオ"
 const std::u32string CHARS_ASCII   = U"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const std::u32string CHARS_BINARY  = U"01";
 const std::u32string CHARS_DIGITS  = U"0123456789";
-// ❄ ❅ ❆ three times each, then ✻ ✼ ✽ ❉ ❊ ❋ ✦ ✧ ✶ ✳ once: a repeated character is a repeated atlas cell, so it is
-// drawn that much more often. Every code point is in resources/fonts/NotoSansSymbols2-snow.ttf.
-const std::u32string CHARS_SNOW    = U"\u2744\u2745\u2746\u2744\u2745\u2746\u2744\u2745\u2746"
-                                     U"\u273B\u273C\u273D\u2749\u274A\u274B\u2726\u2727\u2736\u2733";
+// The katakana with four snowflakes (❄ twice, ❅, ❆): about one character in 15 is a flake. The kana come from the
+// katakana font, the flakes from resources/fonts/NotoSansSymbols2-snow.ttf (GlyphAtlas picks the font per character).
+const std::u32string CHARS_SNOW    = CHARS_KATAKANA + U"\u2744\u2745\u2746\u2744";
 const std::u32string CHARS_MESSAGE = U"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
 
 const std::u32string& charsetString(std::string_view name) {

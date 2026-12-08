@@ -137,3 +137,14 @@ TEST_CASE(themeMessagesByScope) {
     // empty own messages: no leading comma
     CHECK(matrixrain::themeMessages(Theme::CandyCane, ThemeScope::ColoursOnly, false, "", dec8)[0] != ',');
 }
+
+// Snowfall's characters stay Matrix code: the katakana, with a snowflake about one character in 15
+TEST_CASE(snowCharsetIsKatakanaWithRareFlakes) {
+    const std::u32string& snow = matrixrain::charsetString("snow");
+    CHECK(snow.compare(0, matrixrain::CHARS_KATAKANA.size(), matrixrain::CHARS_KATAKANA) == 0);
+    int flakes = 0;
+    for (char32_t c : snow)
+        if (c >= U'❄' && c <= U'❆') ++flakes;
+    CHECK_EQ(flakes, static_cast<int>(snow.size() - matrixrain::CHARS_KATAKANA.size()));
+    CHECK(flakes * 12 <= static_cast<int>(snow.size()) && flakes * 20 >= static_cast<int>(snow.size()));
+}
