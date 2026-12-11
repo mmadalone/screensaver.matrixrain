@@ -1742,6 +1742,17 @@ full look (default) or colours only; countdowns as a general message feature wit
 - **Tests**: 12 engine suites (new: countdown, themes; atlas: snow glyphs and letters have ink, palettes draw their
   colours, new palettes' layer images fit 4096 at fonts 16-64, cache key covers the symbols font); `settings_check`
   also validates all 66 theme values against settings.xml.
+- **Review fixes** (independent review of the 1.2.0 commits, all findings fixed): Christmas Lights' Chaos never ran
+  (Chaos needs Glitch; now Glitch on at rate 1 with its stream effects off, and a test checks every theme for such
+  prerequisites); Snowfall drew 24 px characters for a 28 px font (cells were sized by the taller snowflake font,
+  the atlas then hit the 4096 limit; now sized by the charset's own font); the drawing and rain steps read settings
+  without the lock while SetSetting rewrote them all (now a copy taken under the lock in applyConfigToEngine, Start
+  holds the lock); an impossible season start day (31-11) started the rotation on the wrong theme; ONE/MANY pairs
+  also changed "24/7" and lost a number written next to a pair (now letters-only pairs outside tokens, each following
+  the nearest token); a comma in a day text split the message; the atlas cache key now names the palette colours and
+  the charset's characters (fmt3, one rebuild of every cached atlas); Candy Cane's glitch effects and Season's
+  Greetings' subliminal placement pinned; the empty "Season" heading merged into the Themes group; help for the
+  theme scope.
 
 End of Appendix J.
 

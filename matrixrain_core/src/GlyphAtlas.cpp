@@ -210,12 +210,13 @@ bool GlyphAtlas::layout(Color color, std::string_view colorMode, int fontSize, s
     const std::u32string& chars = charsetString(charset);
     m_glyphCount = static_cast<int>(chars.size());
 
-    // The cell is a line of the font tall (at least the font size); with several fonts (katakana + snowflakes), of
-    // the tallest.
+    // The cell is a line of the charset's font tall (at least the font size). Only that font's: a character from
+    // another font (the snowflakes, whose line is 1.70 em against the katakana's 1.45) is centred in the cell by its
+    // ink, which is well inside it; sizing by the taller line made the snow atlas exceed the GPU limit and drew its
+    // characters at 24 px for a 28 px font.
     int cellH = fontSize;
-    const std::vector<std::string> aliases = m_impl ? m_impl->aliasesUsed(charset) : std::vector<std::string>{};
-    for (const std::string& alias : aliases) {
-        FT_Face f = m_impl->faceByAlias(alias);
+    {
+        FT_Face f = m_impl ? m_impl->faceByAlias(m_impl->aliasFor(charset)) : nullptr;
         if (f != nullptr && FT_Set_Pixel_Sizes(f, 0, static_cast<FT_UInt>(fontSize)) == 0) {
             // FT_Size_Metrics::height is 26.6 fixed point (>> 6 = pixels).
             const int ftHeight = static_cast<int>(f->size->metrics.height >> 6);

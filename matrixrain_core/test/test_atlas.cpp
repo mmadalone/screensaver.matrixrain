@@ -358,3 +358,23 @@ TEST_CASE(fixedPalettesDrawTheirColours) {
     CHECK(!matrixrain::isMultiHueMode("custom"));
     CHECK(matrixrain::isMultiHueMode("neon"));
 }
+
+// The snow charset keeps the font size: its cells are sized by the katakana font (as plain katakana's), not by the
+// taller snowflake font, so at font 28 nothing is clamped (1.2.0's first build drew it at 24 px)
+TEST_CASE(snowCharsetKeepsTheFontSize) {
+    for (int font : {18, 28}) {
+        GlyphAtlas kana, snow;
+        CHECK(loadAllFonts(kana) && loadAllFonts(snow));
+        AtlasInputs in = tvInputs("snow", font, 100);
+        AtlasBuilder::buildSingle(kana, in);
+        in.charset = "snow";
+        AtlasBuilder::buildSingle(snow, in);
+        CHECK_EQ(snow.glyphH(), kana.glyphH());
+        CHECK_EQ(snow.rasterFontSize(), font);
+        CHECK(snow.atlasW() <= 4096 && snow.atlasH() <= 4096);
+    }
+    // the key names the content: the same names with other characters or colours are other keys
+    AtlasInputs a = tvInputs("snow"), b = a;
+    b.charset = "snow";
+    CHECK(AtlasBuilder::cacheKey(a, 1) != AtlasBuilder::cacheKey(b, 1));
+}

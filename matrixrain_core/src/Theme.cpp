@@ -36,8 +36,8 @@ constexpr SettingOverride kCalmBase[] = {
     Full("subliminal", false),
 };
 
-// Snowfall: snowflakes and stars in white and ice blue, drifting slowly with short trails; on the Rain layers small
-// far flakes and big near ones.
+// Snowfall: Matrix snow. The katakana with a snowflake now and then, in white and ice blue, drifting slowly with
+// short trails; on the Rain layers small far characters and big near ones.
 constexpr SettingOverride kSnowfall[] = {
     LookS("colorMode", "snow"),
     LookS("charset", "snow"),
@@ -58,6 +58,11 @@ constexpr SettingOverride kCandyCane[] = {
     Full("glowFade", 65),
     Full("glitch", true),
     Full("glitchRate", 10),
+    Full("glitchFlash", true),
+    Full("glitchStutter", true),
+    Full("glitchReverse", false),
+    Full("glitchDirection", false),
+    Full("glitchRandomColor", false),
 };
 
 // Christmas Lights: columns like strings of fairy lights (gold, red, green, blue, magenta), slow, with twinkling
@@ -69,6 +74,14 @@ constexpr SettingOverride kChristmasLights[] = {
     Full("trailLength", 20),
     Full("fadeRate", 88),
     Full("glowFade", 70),
+    // Chaos events only run with Glitch on (RainSimulation::advanceSimulation): Glitch on at the lowest rate with
+    // every stream effect off draws nothing itself (test_themes checks every theme for this).
+    Full("glitch", true),
+    Full("glitchRate", 1),
+    Full("glitchFlash", false),
+    Full("glitchStutter", false),
+    Full("glitchReverse", false),
+    Full("glitchDirection", false),
     Full("glitchChaos", true),
     Full("glitchChaosFrequency", 15),
     Full("glitchChaosIntensity", 40),
@@ -104,6 +117,9 @@ constexpr SettingOverride kSeasonsGreetings[] = {
     Full("messageInterval", 8),
     Full("messagePulse", true),
     Full("subliminal", true),
+    Full("subliminalStream", true),
+    Full("subliminalOverlay", false),
+    Full("subliminalFlash", true),
     Full("subliminalInterval", 20),
 };
 
@@ -146,20 +162,26 @@ const char* themeId(Theme theme) {
     return "none";
 }
 
+namespace {
+// A day/month on a real date of `year`: a day past the month's end (31-11, 30-02) is the month's last day. inSeason
+// and daysIntoSeason both use it, so the season's first day is the same for both.
+LocalDate dateIn(int year, DayMonth dm) {
+    const int month = std::clamp(dm.month, 1, 12);
+    return LocalDate{year, month, std::clamp(dm.day, 1, daysInMonth(year, month))};
+}
+}  // namespace
+
 bool inSeason(const LocalDate& today, DayMonth start, DayMonth end) {
+    const LocalDate s = dateIn(today.year, start), e = dateIn(today.year, end);
     const int t = today.month * 100 + today.day;
-    const int s = start.month * 100 + start.day;
-    const int e = end.month * 100 + end.day;
-    return (s <= e) ? (t >= s && t <= e) : (t >= s || t <= e);
+    const int sv = s.month * 100 + s.day;
+    const int ev = e.month * 100 + e.day;
+    return (sv <= ev) ? (t >= sv && t <= ev) : (t >= sv || t <= ev);
 }
 
 int daysIntoSeason(const LocalDate& today, DayMonth start) {
-    auto startIn = [&](int year) {
-        const int month = std::clamp(start.month, 1, 12);
-        return LocalDate{year, month, std::clamp(start.day, 1, daysInMonth(year, month))};
-    };
-    LocalDate s = startIn(today.year);
-    if (daysBetween(s, today) < 0) s = startIn(today.year - 1);
+    LocalDate s = dateIn(today.year, start);
+    if (daysBetween(s, today) < 0) s = dateIn(today.year - 1, start);
     return daysBetween(s, today);
 }
 

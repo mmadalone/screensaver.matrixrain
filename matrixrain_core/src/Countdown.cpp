@@ -21,7 +21,7 @@ long daysFromCivil(int y, int m, int d) {
 }
 
 bool isDigit(char c) { return c >= '0' && c <= '9'; }
-bool isWordChar(char c) { return isDigit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+bool isLetter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 
 std::string_view trim(std::string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
@@ -62,7 +62,9 @@ bool parseToken(std::string_view message, std::size_t open, const LocalDate& tod
         if (close == std::string_view::npos) return false;
         const std::string_view text = message.substr(pos + 1, close - pos - 1);
         if (text.find('{') != std::string_view::npos || text.find('|') != std::string_view::npos) return false;
-        dayText = std::string(trim(text));
+        // A comma cannot be drawn (it separates messages): "MERRY, XMAS" shows as "MERRY XMAS"
+        for (char c : trim(text))
+            if (c != ',') dayText += c;
         pos = close;
     }
     if (message[pos] != '}') return false;
@@ -75,25 +77,28 @@ bool parseToken(std::string_view message, std::size_t open, const LocalDate& tod
     return true;
 }
 
-// ONE/MANY word pairs: the first form when n == 1, else the second.
-std::string applyPlurals(const std::string& s, int n) {
+// ONE/MANY pairs of letter-only words in the text between tokens: the first form when n == 1, else the second.
+// Anything else with a slash ("24/7", "A1/B") is left as written.
+std::string applyPlurals(std::string_view s, int n) {
     std::string out;
     out.reserve(s.size());
     std::size_t i = 0;
     while (i < s.size()) {
-        if (!isWordChar(s[i])) {
+        if (!isLetter(s[i])) {
             out += s[i++];
             continue;
         }
         std::size_t j = i;
-        while (j < s.size() && isWordChar(s[j])) ++j;
-        if (j < s.size() && s[j] == '/' && j + 1 < s.size() && isWordChar(s[j + 1])) {
-            std::size_t k = j + 1;
-            while (k < s.size() && isWordChar(s[k])) ++k;
+        while (j < s.size() && isLetter(s[j])) ++j;
+        std::size_t k = j + 1;
+        while (k < s.size() && isLetter(s[k])) ++k;
+        const bool wordStart = (i == 0 || !isDigit(s[i - 1]));
+        const bool wordEnd = (k >= s.size() || !isDigit(s[k]));
+        if (j < s.size() && s[j] == '/' && k > j + 1 && wordStart && wordEnd) {
             out.append(n == 1 ? s.substr(i, j - i) : s.substr(j + 1, k - j - 1));
             i = k;
         } else {
-            out.append(s, i, j - i);
+            out.append(s.substr(i, j - i));
             i = j;
         }
     }
@@ -155,15 +160,17 @@ CountdownResult expandCountdown(std::string_view message, const LocalDate& today
             return r;
         }
     }
+    // The text between tokens, with its word pairs following the nearest token before it (the first token for the
+    // text before it: "FALTAN {25-12} DIAS"), and each token's number.
     std::string out;
     std::size_t last = 0;
-    for (const Token& t : tokens) {
-        out.append(message.substr(last, t.begin - last));
-        out += std::to_string(t.days);
-        last = t.end;
+    for (std::size_t k = 0; k < tokens.size(); ++k) {
+        out += applyPlurals(message.substr(last, tokens[k].begin - last), tokens[k == 0 ? 0 : k - 1].days);
+        out += std::to_string(tokens[k].days);
+        last = tokens[k].end;
     }
-    out.append(message.substr(last));
-    r.text = applyPlurals(out, tokens.front().days);
+    out += applyPlurals(message.substr(last), tokens.back().days);
+    r.text = std::move(out);
     return r;
 }
 
@@ -172,6 +179,11 @@ std::string expandMessageList(std::string_view csv, const LocalDate& today, int*
     int malformed = 0;
     std::size_t start = 0;
     for (std::size_t i = 0; i <= csv.size(); ++i) {
+        if (i != csv.size() && csv[i] == '{') {  // a comma inside a token's day text does not end the message
+            const std::size_t close = csv.find('}', i);
+            if (close != std::string_view::npos) i = close;
+            continue;
+        }
         if (i != csv.size() && csv[i] != ',') continue;
         const std::string_view piece = trim(csv.substr(start, i - start));
         start = i + 1;

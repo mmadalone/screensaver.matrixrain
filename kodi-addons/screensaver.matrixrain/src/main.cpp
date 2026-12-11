@@ -183,13 +183,30 @@ private:
     // (4096 on RPi5 V3D, much less than the 8192 that desktop GL drivers expose).
     GLint m_glMaxTextureSize{0};
 
-    // Cross-thread settings handoff.
+    // Cross-thread settings handoff. m_config is only read or written with m_settingsMutex held: Kodi calls
+    // SetSetting() on another thread, and since 1.2.0 a change rewrites every field (the theme is laid over the
+    // stored values again). Render's drawing and the rain steps read the copy below, taken under the lock by
+    // applyConfigToEngine().
     std::unique_ptr<KodiConfigSource> m_config;
     std::mutex                        m_settingsMutex;
     std::atomic<bool>                 m_settingsDirty{false};
     std::atomic<bool>                 m_atlasDirty{false};
     std::atomic<bool>                 m_layersToggleDirty{false};
     bool                              m_lastLayersEnabled{false};
+
+    // The settings the drawing and the rain steps use, copied from m_config by applyConfigToEngine()
+    struct FrameValues {
+        matrixrain::Color       primary{0x00, 0xFF, 0x41};  // the colour mode's colour (resolveColor)
+        std::string             colorMode{"green"};
+        bool                    depthEnabled{false};
+        int                     glowFade{65};
+        bool                    depthGlow{false};
+        int                     depthGlowMin{20};
+        int                     autoRotateBend{30};
+        bool                    burstsEnabled{false};
+        matrixrain::BurstConfig burstConfig{};
+    };
+    FrameValues m_frame;
 
     // Clocks. Kodi hands a screensaver no frame time, so the add-on measures it and StepClock turns it into rain
     // steps and Auto-rotate ticks (fixed-step banks; Auto-rotate on its own 50 ms clock as on the remote).
@@ -232,6 +249,7 @@ CMatrixRainScreensaver::~CMatrixRainScreensaver() {
 
 bool CMatrixRainScreensaver::Start() {
     kodi::Log(ADDON_LOG_INFO, "matrixrain: Start() w=%d h=%d", Width(), Height());
+    std::lock_guard<std::mutex> settingsLock(m_settingsMutex);  // m_config is read and filled throughout Start
 
     // 1. Pull current settings.
     m_config->refreshFromKodi(matrixrain::localToday());
@@ -578,6 +596,17 @@ void CMatrixRainScreensaver::applyConfigToEngine() {
     m_sim.setDepthIntensity (m_config->depthIntensity());
     m_sim.setDepthOverlay   (m_config->depthOverlay());
 
+    // The drawing's and the rain steps' copy (read without the lock)
+    m_frame.primary        = matrixrain::resolveColor(m_config->colorMode(), m_config->color());
+    m_frame.colorMode      = m_config->colorMode();
+    m_frame.depthEnabled   = m_config->depthEnabled();
+    m_frame.glowFade       = std::clamp(m_config->glowFade(), 0, 100);
+    m_frame.depthGlow      = m_config->depthGlow();
+    m_frame.depthGlowMin   = m_config->depthGlowMin();
+    m_frame.autoRotateBend = m_config->autoRotateBend();
+    m_frame.burstsEnabled  = m_config->burstsEnabled();
+    m_frame.burstConfig    = m_config->burstConfig();
+
     // Layered fan-out — sync per-layer scaled config from primary sim.
     // Cheap (setters guard on value change), per UCR3 matrixrain.cpp:256.
     if (m_layerPipeline.enabled()) {
@@ -650,12 +679,11 @@ void CMatrixRainScreensaver::Render() {
     // 3. Compute base vertex color (UCR3 matrixrain.cpp:415-417).
     // Depth on  → atlas is rendered white; per-vertex provides the hue.
     // Depth off → atlas already has the colors baked in; vertex is white.
-    const matrixrain::Color primary = matrixrain::resolveColor(
-        m_config->colorMode(), m_config->color());
-    const uint32_t baseVertex = m_config->depthEnabled()
+    const matrixrain::Color primary = m_frame.primary;
+    const uint32_t baseVertex = m_frame.depthEnabled
         ? matrixrain::packColor(primary)
         : 0xFFFFFFFFu;
-    const int glowFade = std::clamp(m_config->glowFade(), 0, 100);
+    const int glowFade = m_frame.glowFade;
 
     // 4. Count + size geometry, depending on render path.
     const bool layered = m_layerPipeline.enabled() && m_layerPipeline.atlasReady();
@@ -684,7 +712,7 @@ void CMatrixRainScreensaver::Render() {
             baseVertex,
             m_sortOrder, m_streamColors,
             glowFade,
-            primary, m_config->colorMode());
+            primary, m_frame.colorMode);
         if (!m_occlusionLogged) {
             m_occlusionLogged = true;
             const auto& st = m_layerPipeline.lastFrameOcclusion();
@@ -705,8 +733,8 @@ void CMatrixRainScreensaver::Render() {
             static_cast<float>(Width()), static_cast<float>(Height()),
             baseVertex,
             glowFade,
-            m_config->depthGlow(), m_config->depthGlowMin(),
-            primary, m_config->colorMode());
+            m_frame.depthGlow, m_frame.depthGlowMin,
+            primary, m_frame.colorMode);
     }
     if (vi <= 0 || ii <= 0) return;
 
@@ -766,11 +794,11 @@ void CMatrixRainScreensaver::Render() {
 
 void CMatrixRainScreensaver::stepRain(int tickMs) {
     if (m_layerPipeline.enabled()) {
-        m_layerPipeline.syncLayerConfig(m_sim, m_config->autoRotateBend());
+        m_layerPipeline.syncLayerConfig(m_sim, m_frame.autoRotateBend);
         m_layerPipeline.advanceTick();
     }
     m_sim.advanceSimulation(m_atlas.view());
-    if (m_config->burstsEnabled() && m_bursts.advance(tickMs)) fireBurst();
+    if (m_frame.burstsEnabled && m_bursts.advance(tickMs)) fireBurst();
 }
 
 void CMatrixRainScreensaver::fireBurst() {
@@ -783,7 +811,7 @@ void CMatrixRainScreensaver::fireBurst() {
     int col = 0, row = 0;
     m_bursts.pickCell(target.sim->gridCols(), target.sim->gridRows(), col, row);
     // Which effects: drawn from the primary rain's generator, as the remote's tap dispatcher does
-    const matrixrain::BurstEffects effects = matrixrain::BurstDirector::choose(m_config->burstConfig(), m_sim);
+    const matrixrain::BurstEffects effects = matrixrain::BurstDirector::choose(m_frame.burstConfig, m_sim);
     matrixrain::BurstDirector::play(effects, col, row, target);
 }
 

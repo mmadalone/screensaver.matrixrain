@@ -39,7 +39,7 @@
           </dependencies>
           <control type="list" format="string"/>
         </setting>
-        <setting id="themeScope" type="string" label="30513">
+        <setting id="themeScope" type="string" label="30513" help="30517">
           <level>0</level>
           <default>full</default>
           <constraints>
@@ -73,8 +73,6 @@
           </dependencies>
           <control type="toggle"/>
         </setting>
-      </group>
-      <group id="themes-season" label="30530">
         <setting id="seasonStartDay" type="integer" label="30531">
           <level>0</level>
           <default>1</default>

@@ -10,6 +10,7 @@
 #include "matrixrain/Countdown.h"
 #include "matrixrain/Theme.h"
 
+#include <map>
 #include <set>
 #include <string>
 
@@ -147,4 +148,35 @@ TEST_CASE(snowCharsetIsKatakanaWithRareFlakes) {
         if (c >= U'❄' && c <= U'❆') ++flakes;
     CHECK_EQ(flakes, static_cast<int>(snow.size() - matrixrain::CHARS_KATAKANA.size()));
     CHECK(flakes * 12 <= static_cast<int>(snow.size()) && flakes * 20 >= static_cast<int>(snow.size()));
+}
+
+// Settings that only work together: Chaos runs only with Glitch on, subliminal messages show only in the stream or as
+// an overlay. A theme that turns one on in its full look must turn on what it needs (up to 1.2.0's first build
+// Christmas Lights turned Chaos on with Glitch off, so its twinkle never fired).
+TEST_CASE(themesTurnOnWhatTheirEffectsNeed) {
+    for (Theme t : {Theme::Snowfall, Theme::CandyCane, Theme::ChristmasLights, Theme::SeasonsGreetings}) {
+        std::map<std::string, int> v;  // the full look's values, applied in order
+        for (const auto& o : matrixrain::themeOverrides(t))
+            if (o.text == nullptr) v[o.id] = o.value;
+        const std::string name = matrixrain::themeId(t);
+        if (v.count("glitchChaos") && v["glitchChaos"]) CHECK_MSG(v.count("glitch") && v["glitch"], name);
+        if (v.count("subliminal") && v["subliminal"])
+            CHECK_MSG((v.count("subliminalStream") && v["subliminalStream"]) ||
+                          (v.count("subliminalOverlay") && v["subliminalOverlay"]),
+                      name);
+    }
+}
+
+// A start day the month does not have (31 November) counts as the month's last day for both the season window and
+// the rotation, so the rotation's first in-season day is Snowfall
+TEST_CASE(impossibleStartDayIsTheMonthsLastDay) {
+    const DayMonth start{31, 11};
+    CHECK(matrixrain::inSeason(LocalDate{2026, 11, 30}, start, kEnd));
+    CHECK(!matrixrain::inSeason(LocalDate{2026, 11, 29}, start, kEnd));
+    CHECK(matrixrain::activeTheme(ThemeMode::InSeasonRotate, Theme::None, start, kEnd, LocalDate{2026, 11, 30}) ==
+          Theme::Snowfall);
+    CHECK(matrixrain::activeTheme(ThemeMode::InSeasonRotate, Theme::None, start, kEnd, LocalDate{2026, 12, 1}) ==
+          Theme::CandyCane);
+    // 29 February in a year without one: the 28th
+    CHECK(matrixrain::inSeason(LocalDate{2027, 2, 28}, DayMonth{29, 2}, DayMonth{10, 3}));
 }

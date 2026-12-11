@@ -4,9 +4,11 @@
 // A message may hold a countdown token {DD-MM|text on the day}:
 //   - on other days the token becomes the number of days until the next DD-MM ("17");
 //   - on DD-MM itself the whole message becomes the text after '|' (no text: the message is left out that day).
-// Word pairs written ONE/MANY in a message with a token take the first form when the number is 1, the second
-// otherwise ("DAY/DAYS"). The message alphabet (A-Z 0-9 space) has no '{', '|', '}' or '/', so nothing that could
-// be shown before is affected. A malformed token ("{32-01}", "{25-12", "{XMAS}") leaves the message as written.
+// Word pairs written ONE/MANY (letters only) in a message with a token take the first form when the number of the
+// nearest token before them is 1 (the first token's, before any token), the second otherwise ("DAY/DAYS"). Other
+// text with a slash ("24/7") is left as written. A comma in a token's day text belongs to the token (the list is not
+// split there) and is not shown. The message alphabet (A-Z 0-9 space) has no '{', '|', '}' or '/', so nothing that
+// could be shown before is affected. A malformed token ("{32-01}", "{25-12", "{XMAS}") leaves the message as written.
 //
 //   {14-03|HAPPY BIRTHDAY} DAY/DAYS TO MY BIRTHDAY  ->  "17 DAYS TO MY BIRTHDAY", "1 DAY TO MY BIRTHDAY",
 //                                                       on 14 March "HAPPY BIRTHDAY"

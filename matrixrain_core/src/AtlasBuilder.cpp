@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "matrixrain/AtlasBuilder.h"
+#include "matrixrain/Charsets.h"
 #include "matrixrain/GlyphAtlas.h"
+#include "matrixrain/Types.h"
 
 #include <array>
 #include <charconv>
@@ -102,7 +104,19 @@ std::string AtlasBuilder::cacheKey(const AtlasInputs& inputs, uint64_t fontFinge
     // a 1.0.0 file is never even looked up under a current key.
     canonical += "|font:";
     canonical += toHex16(fontFingerprint);
-    canonical += "|fmt2";
+    // 1.2.0: what the names stand for, so a change to a palette's colours or a charset's characters (the snow
+    // charset's flakes) gets new images under the same names; and the cache format (fmt3: cells sized by the
+    // charset's own font, not the tallest font used).
+    std::string content;
+    const FixedPalette palette = fixedPalette(inputs.colorMode);
+    for (int i = 0; i < palette.count; ++i) {
+        content += colorHex(palette.colors[i]);
+        content += ',';
+    }
+    content += u32ToUtf8(charsetString(inputs.charset));
+    canonical += "|content:";
+    canonical += toHex16(fnv1a64(content));
+    canonical += "|fmt3";
     return toHex16(fnv1a64(canonical));
 }
 

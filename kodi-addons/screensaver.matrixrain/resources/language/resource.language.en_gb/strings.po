@@ -631,6 +631,10 @@ msgctxt "#30516"
 msgid "In season: between the start and end dates below. The theme is picked when the screensaver starts."
 msgstr ""
 
+msgctxt "#30517"
+msgid "Full look: the theme's colours, characters, motion, effects and messages; your own messages are replaced by its greetings while it is on. Colours only: its colours and characters, with its greetings added to your messages (shown when Messages is on)."
+msgstr ""
+
 msgctxt "#30520"
 msgid "Off"
 msgstr ""
@@ -669,10 +673,6 @@ msgstr ""
 
 msgctxt "#30529"
 msgid "Colours and characters only (greetings added to your messages)"
-msgstr ""
-
-msgctxt "#30530"
-msgid "Season"
 msgstr ""
 
 msgctxt "#30531"

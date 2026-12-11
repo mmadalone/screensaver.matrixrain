@@ -92,3 +92,28 @@ TEST_CASE(messageListExpansion) {
     CHECK_EQ(expandMessageList("{14-03} X,, ,A", LocalDate{2027, 3, 14}), std::string("A"));
     CHECK_EQ(expandMessageList("", LocalDate{2027, 3, 14}), std::string());
 }
+
+// Word pairs are letters only, outside the tokens, and follow the nearest token before them
+TEST_CASE(pluralPairsOnlyTouchWordPairs) {
+    const LocalDate dec11{2026, 12, 11};
+    CHECK_EQ(expandCountdown("{25-12}DAY/DAYS", dec11).text, std::string("14DAYS"));
+    CHECK_EQ(expandCountdown("T-{25-12} OPEN 24/7", dec11).text, std::string("T-14 OPEN 24/7"));
+    CHECK_EQ(expandCountdown("{25-12}/{01-01}", dec11).text, std::string("14/21"));
+    CHECK_EQ(expandCountdown("{25-12} DAY/DAYS AND {01-01} DAY/DAYS", LocalDate{2026, 12, 31}).text,
+             std::string("359 DAYS AND 1 DAY"));
+    CHECK_EQ(expandCountdown("A1/B {25-12}", dec11).text, std::string("A1/B 14"));
+}
+
+// A comma in a token's day text belongs to the token: the message is not split, and the comma is not shown
+TEST_CASE(commaInDayTextStaysInTheMessage) {
+    int malformed = -1;
+    CHECK_EQ(expandMessageList("{25-12|MERRY, XMAS} DAYS,WAKE UP", LocalDate{2026, 12, 25}, &malformed),
+             std::string("MERRY XMAS,WAKE UP"));
+    CHECK_EQ(malformed, 0);
+    CHECK_EQ(expandMessageList("{25-12|MERRY, XMAS} DAYS,WAKE UP", LocalDate{2026, 12, 11}),
+             std::string("14 DAYS,WAKE UP"));
+    // an unclosed brace does not swallow the next messages
+    CHECK_EQ(expandMessageList("{25-12 OOPS,WAKE UP", LocalDate{2026, 12, 11}, &malformed),
+             std::string("{25-12 OOPS,WAKE UP"));
+    CHECK_EQ(malformed, 1);
+}
