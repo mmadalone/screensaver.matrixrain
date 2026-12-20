@@ -1753,6 +1753,9 @@ full look (default) or colours only; countdowns as a general message feature wit
   the charset's characters (fmt3, one rebuild of every cached atlas); Candy Cane's glitch effects and Season's
   Greetings' subliminal placement pinned; the empty "Season" heading merged into the Themes group; help for the
   theme scope.
+- **Published** (2026-12-20): release v1.2.0 with the zip (sha256 `7cbf812b...9b575f`), in the gh-pages Kodi repo through
+  the PseudoTV fork's side branch `matrixrain-1.2.0` (its main work branch held unreleased commits); the other five
+  add-ons unchanged.
 
 End of Appendix J.
 
